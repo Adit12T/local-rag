@@ -22,6 +22,7 @@ def test_filters_translate_to_sql():
     assert _where({"root": {"$in": ["/a"]}}) == (" and root = any(%s)", [["/a"]])
     sql, params = _where({"$and": [{"root": {"$in": ["/a"]}}, {"ext": {"$in": [".md", ".py"]}}]})
     assert sql == " and root = any(%s) and ext = any(%s)" and params == [["/a"], [".md", ".py"]]
+    assert _where({"source": {"$in": ["/docs/a.md"]}}) == (" and source = any(%s)", [["/docs/a.md"]])
     with pytest.raises(ValueError):
         _where({"document": {"$in": ["x; drop table"]}})  # only the indexer's filters are accepted
     assert _vector([1, 0.5]) == "[1.0,0.5]"
@@ -58,6 +59,8 @@ def test_round_trip_against_postgres():
 
         only_py = col.query([[1, 0, 0]], 5, where={"ext": {"$in": [".py"]}})
         assert only_py["ids"][0] == ["b:0"]
+        selected = col.query([[1, 0, 0]], 5, where={"source": {"$in": ["/docs/b.py"]}})
+        assert selected["ids"][0] == ["b:0"]  # document chat: only the selected files
 
         got = col.get(ids=["a:1", "missing"])
         assert got["ids"] == ["a:1"] and got["documents"] == ["alpha two"]

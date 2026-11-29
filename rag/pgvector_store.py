@@ -129,14 +129,14 @@ def _vector(values) -> str:
 
 
 def _where(where: dict | None) -> tuple[str, list]:
-    """Chroma filters as used by Indexer ({"root": {"$in": [...]}} and $and of those) -> SQL."""
+    """Chroma filters as used by Indexer ({"root"|"ext"|"source": {"$in": [...]}} and $and of those) -> SQL."""
     if not where:
         return "", []
     conds = where.get("$and", [where])
     sql, params = "", []
     for cond in conds:
         (field, op), = cond.items()
-        if field not in ("root", "ext") or set(op) != {"$in"}:
+        if field not in ("root", "ext", "source") or set(op) != {"$in"}:
             raise ValueError(f"unsupported filter {cond}")
         sql += f" and {field} = any(%s)"
         params.append(list(op["$in"]))
