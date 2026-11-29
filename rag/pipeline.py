@@ -16,7 +16,7 @@ import logging
 import re
 import time
 
-from .agent import Agent
+from .agent import GRADES, Agent
 from .loaders import CODE, SEP
 from .verify import Verifier
 from . import websearch
@@ -83,6 +83,13 @@ SUFFICIENT_SCHEMA = {
                    "next_query": {"type": "string"}},
     "required": ["sufficient", "missing", "next_query"],
 }
+RECHECK_PROMPT = (
+    "Your previous answer contained statements the sources do not support:\n{problems}\n\n"
+    "More sources were found for those statements and added at the end of the list. Rewrite the answer "
+    "using only what the sources state, with [n] citations. Keep a statement only if a source supports "
+    "it; drop the rest. If the sources do not answer the question, say so."
+)
+
 REVISE_PROMPT = (
     "Your previous answer contained statements the sources do not support:\n{problems}\n\n"
     "Rewrite the answer using only what the sources state, with [n] citations. Drop anything "
@@ -168,7 +175,8 @@ class Pipeline:
         self.iterate = cfg.iterate == "on" or (cfg.iterate == "auto" and not small)
         backend = {"auto": "off" if small else "llm"}.get(cfg.verify, cfg.verify)
         self.verifier = None if backend == "off" else Verifier(backend, llm, cfg.verify_model)
-        self.agent = Agent(indexer) if cfg.agent_mode else None
+        mode = {True: "on", False: "off"}.get(cfg.agent_mode, cfg.agent_mode)
+        self.agent = Agent(indexer) if mode == "on" or (mode == "auto" and not small) else None
 
     def settings(self) -> dict:
         return {"router": self.router, "iterate": self.iterate, "corrective": self.cfg.corrective,
@@ -295,6 +303,22 @@ class Pipeline:
                 break  # no progress: stop instead of looping
             hits = (hits + new)[: self.cfg.max_context_chunks]
         return hits
+
+    def _recheck(self, verification, hits, filters, limit=3) -> list[tuple[str, list[dict]]]:
+        """Self-correction: search for each unsupported statement; return (query, new chunks) pairs."""
+        have = {h["id"] for h in hits}
+        claims = [re.sub(r"\s*\[\d+(?:,\s*\d+)*\]", "", seg["t"]).strip()
+                  for seg in verification.get("segments", []) if seg.get("s") is False]
+        out = []
+        for claim in list(dict.fromkeys(c for c in claims if c))[:limit]:
+            result = self.indexer.search(claim[:300], k=2, **filters)
+            if result["grade"] == "incorrect":
+                continue
+            new = [h for h in result["hits"] if h["id"] not in have][:2]
+            have.update(h["id"] for h in new)
+            if new:
+                out.append((claim[:300], new))
+        return out
 
     # ---------- context shaping ----------
 
@@ -424,7 +448,8 @@ class Pipeline:
         if grade == "incorrect":
             answer = yield from self._not_found(plan, web_query)
         else:
-            answer, verification, revised = yield from self._answer(question, history, hits, llm)
+            answer, verification, revised, hits, sources = yield from self._answer(
+                question, history, hits, llm, plan, grade, filters, web_query, sources)
 
         yield {"type": "_result", "answer": answer, "sources": sources, "plan": plan, "grade": grade, "best": best,
                "abstain": grade == "incorrect", "verification": verification, "revised": revised,
@@ -443,24 +468,10 @@ class Pipeline:
         return hits, "correct" if hits else "incorrect", 0.0
 
     def _gather(self, question: str, plan: dict, filters: dict, llm):
-        """Agent first (if on), then corrective retrieval per sub-query, then extra rounds. Returns (hits, grade, best)."""
+        """Graded search first (traditional + corrective); the agent, if on, starts from it.
+        Returns (hits, grade, best)."""
         events = []
         flush = lambda: [events.pop(0) for _ in range(len(events))]  # noqa: E731
-        hits, grade, best = [], "incorrect", 0.0
-        if self.agent:
-            gen = self.agent.gather(plan["query"], llm, self.cfg.agent_max_steps)
-            try:
-                while True:
-                    yield next(gen)
-            except StopIteration as stop:
-                hits = stop.value or []
-            except Exception as e:
-                log.warning("Agent failed, using the standard pipeline: %s", e)
-                yield {"type": "step", "stage": "fallback", "reason": f"agent failed: {str(e)[:120]}"}
-                hits = []
-            hits = hits[: self.cfg.max_context_chunks]
-            if hits:
-                return hits, "correct", best
         if plan["sub_queries"]:
             per = max(2, self.cfg.top_k // len(plan["sub_queries"]) + 1)
             groups, grades = [], []
@@ -479,7 +490,33 @@ class Pipeline:
             r = self._retrieve(plan["query"], filters, llm, events)
             yield from flush()
             hits, grade, best = r["hits"], r["grade"], r["best"]
-        if grade != "incorrect" and self.iterate and plan["route"] in ("multi_hop", "comparative"):
+        agent = self.agent
+        if agent:
+            yield {"type": "step", "stage": "agent", "grade": grade, "best": round(best, 3)}
+            gen = agent.gather(plan["query"], llm, self.cfg.agent_max_steps, filters,
+                               {"hits": hits if grade != "incorrect" else [], "grade": grade},
+                               plan["sub_queries"])
+            try:
+                while True:
+                    yield next(gen)
+            except StopIteration as stop:
+                out = stop.value or {}
+                found = out.get("trace", [])
+                # The grade comes from searches only: a file the agent read does not by itself
+                # make an unrelated question answerable.
+                grade = max([grade] + [t["grade"] for t in found], key=lambda g: GRADES[g])
+                best = max([best] + [t["best"] for t in found])
+                hits = out.get("hits") or hits
+                yield {"type": "step", "stage": "agent_done", "steps": out.get("steps", 0),
+                       "evidence": len(hits), "grade": grade, "reason": out.get("finished", "")}
+            except Exception as e:
+                log.warning("Agent failed, using the standard pipeline: %s", e)
+                yield {"type": "step", "stage": "fallback", "reason": f"agent failed: {str(e)[:120]}"}
+                if "does not support tools" in str(e):
+                    self.agent = None  # this chat model cannot call tools: stop trying
+                agent = None
+            hits = hits[: self.cfg.max_context_chunks]
+        if not agent and grade != "incorrect" and self.iterate and plan["route"] in ("multi_hop", "comparative"):
             hits = self._iterate(question, hits, filters, llm, events)
             yield from flush()
         return hits, grade, best
@@ -500,28 +537,40 @@ class Pipeline:
             yield {"type": "web_offer", "query": plan["query"][:200]}
         return answer
 
-    def _answer(self, question: str, history: list[dict], hits: list[dict], llm):
-        """Streams the answer, verifies it, and rewrites once if too much is unsupported."""
+    def _answer(self, question: str, history: list[dict], hits: list[dict], llm, plan: dict, grade: str,
+                filters: dict, web_query: str | None, sources: list[dict]):
+        """Streams the answer and verifies it. If too much is unsupported, searches again for those
+        statements (self-correction) and rewrites once. Returns (answer, verification, revised, hits, sources)."""
         answer, verification, revised = "", None, False
         for piece in llm.chat_stream(self._messages(question, history, hits)):
             answer += piece
             yield {"type": "token", "text": piece}
         if not self.verifier:
-            return answer, verification, revised
+            return answer, verification, revised, hits, sources
         yield {"type": "step", "stage": "verify", "backend": self.verifier.backend}
         verification = self.verifier.verify(answer, hits, llm)
         if not verification:
-            return answer, verification, revised
+            return answer, verification, revised, hits, sources
         yield {"type": "verification", **verification}
         share = verification["unsupported"] / max(1, verification["checked"])
         if self.cfg.verify_regenerate and share > self.cfg.verify_threshold:
             problems = "\n".join(f"- {p[:300]}" for p in verification["problems"][:8])
-            revision = "".join(llm.chat_stream(self._messages(question, history, hits,
-                                                              REVISE_PROMPT.format(problems=problems))))
+            extra = REVISE_PROMPT.format(problems=problems)
+            if self.cfg.self_correct and not web_query:
+                more = self._recheck(verification, hits, filters)
+                yield {"type": "step", "stage": "recheck", "queries": [q for q, _ in more],
+                       "new_chunks": sum(len(n) for _, n in more)}
+                if more:
+                    hits = hits + [h for _, n in more for h in n]
+                    sources = self.sources_payload(hits)
+                    yield {"type": "sources", "query": plan["query"], "abstain": False, "grade": grade,
+                           "route": plan["route"], "sources": sources}
+                    extra = RECHECK_PROMPT.format(problems=problems)
+            revision = "".join(llm.chat_stream(self._messages(question, history, hits, extra)))
             if revision.strip():
                 answer, revised = revision, True
                 yield {"type": "revision", "text": answer}
                 verification = self.verifier.verify(answer, hits, llm)
                 if verification:
                     yield {"type": "verification", **verification}
-        return answer, verification, revised
+        return answer, verification, revised, hits, sources
