@@ -1,0 +1,2 @@
+# Optional: Postgres + pgvector vector store (vector_store: pgvector), e.g. Supabase
+psycopg[binary]>=3.2
