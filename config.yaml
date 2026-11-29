@@ -25,6 +25,14 @@ provider: ollama
 openai_base_url: https://api.openai.com/v1
 openai_api_key: ""             # better: set OPENAI_API_KEY in the environment
 
+# ---- Vector store ----
+# chroma (default): on disk in data_dir.
+# pgvector: Postgres with pgvector, e.g. a Supabase project (pip install -r requirements-pgvector.txt).
+#           Chunk text and vectors are stored there; Row Level Security keeps them out of the public API.
+vector_store: chroma
+pgvector_url: ""               # better: set SUPABASE_DB_URL (Supabase: Connect > Session pooler)
+pgvector_namespace: default    # separate installs sharing one database
+
 # ---- Ollama (everything runs on your machine) ----
 ollama_url: http://localhost:11434
 embed_model: nomic-embed-text   # task prefixes for nomic / mxbai / qwen3-embedding are applied automatically

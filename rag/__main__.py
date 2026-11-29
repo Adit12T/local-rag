@@ -37,6 +37,9 @@ def main():
         logging.getLogger("rag").warning(
             "Listening on %s without auth_token (allow_unauthenticated_bind). Publish the port "
             "on 127.0.0.1 only, or set auth_token.", cfg.host)
+    if cfg.vector_store == "pgvector":
+        logging.getLogger("rag").warning("vector_store: pgvector stores document chunks in Postgres "
+                                         "(namespace %r); RLS keeps them out of the Data API", cfg.pgvector_namespace)
     print(f"\n  Local RAG -> http://{cfg.host}:{cfg.port}\n")
     uvicorn.run(create_app(cfg, make_llm(cfg)), host=cfg.host, port=cfg.port, log_level="warning")
 

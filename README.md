@@ -126,6 +126,27 @@ RAG_PROVIDER=openai RAG_EMBED_MODEL=text-embedding-3-small RAG_CHAT_MODEL=gpt-5-
 - Structured output uses JSON Schema where the endpoint supports it and falls back to JSON mode otherwise.
   Tool calls are translated to the OpenAI format at the client boundary, so the agent code is unchanged.
 
+## Vector store: Chroma or Postgres (Supabase)
+
+The default store is Chroma on disk. `vector_store: pgvector` keeps chunks and vectors in Postgres with
+pgvector instead, for example a Supabase project: no vector database on your disk or in the container,
+managed backups, and one database for several installs (`pgvector_namespace` keeps them apart).
+
+```bash
+pip install -r requirements-pgvector.txt
+SUPABASE_DB_URL="postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres" \
+RAG_VECTOR_STORE=pgvector python -m rag
+```
+
+- Tables are created on first use and sized to the embedding model (`rag_chunks_d768`, `rag_chunks_d1536`, ...)
+  with an HNSW cosine index. Changing the embedding model starts a new table; changing index settings clears the namespace.
+- **Row Level Security is on with no policies,** so the chunk text is never readable through Supabase's public
+  Data API (publishable / anon key). Only the direct connection string can read it: keep it secret.
+- Keyword search (FTS5), the file manifest and the embedding cache stay in the local SQLite file. A fresh
+  machine therefore indexes and embeds its files again (rows are upserted, not duplicated).
+- Tested in CI against `pgvector/pgvector:pg17` set up like Supabase (extension in the `extensions` schema),
+  and the SQL was checked on a live Supabase project.
+
 ## Run it with Docker
 
 Needs only Docker (Docker Desktop on macOS/Windows). Ollama runs in its own container and the
@@ -309,6 +330,7 @@ rag/                     the application
                 verify.py         sentence-level answer verification and citation checks
                 agent.py          experimental read-only tool agent (path-bounded)
                 websearch.py      opt-in SearXNG client
+                pgvector_store.py optional Postgres + pgvector store (e.g. Supabase), same calls as Chroma
   Models        ollama_client.py  local Ollama: embeddings (with task prefixes), streaming chat, structured output
                 openai_client.py  hosted OpenAI-compatible APIs, same interface
   App           server.py         FastAPI app: chat, query rewriting, security, query log
