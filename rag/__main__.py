@@ -4,13 +4,21 @@ import logging
 import uvicorn
 
 from .config import Config, load_config
+import os
+
 from .ollama_client import Ollama
+from .openai_client import OpenAICompatible
 from .server import create_app
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
-def make_llm(cfg: Config) -> Ollama:
+def make_llm(cfg: Config) -> Ollama | OpenAICompatible:
+    if cfg.provider == "openai":
+        logging.getLogger("rag").warning(
+            "provider: openai sends document chunks and questions to %s", cfg.openai_base_url)
+        return OpenAICompatible(cfg.openai_base_url, cfg.openai_api_key or os.environ.get("OPENAI_API_KEY", ""),
+                                cfg.embed_model, cfg.chat_model, cfg.temperature)
     return Ollama(cfg.ollama_url, cfg.embed_model, cfg.chat_model, cfg.embed_query_prefix, cfg.embed_doc_prefix,
                   cfg.num_ctx, cfg.temperature)
 

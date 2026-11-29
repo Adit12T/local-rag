@@ -13,6 +13,11 @@ class Config:
     ignore: set[str]
     max_file_mb: float = 20
 
+    # Model provider: ollama (local, default) | openai (any OpenAI-compatible API)
+    provider: str = "ollama"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str = ""                # or the OPENAI_API_KEY environment variable
+
     # Ollama
     ollama_url: str = "http://localhost:11434"
     embed_model: str = "nomic-embed-text"
@@ -164,6 +169,10 @@ def load_config(path: str = "config.yaml") -> Config:
             raise SystemExit(f"{name} must be auto, on or off")
     if cfg.router not in ("auto", "llm", "heuristic", "off"):
         raise SystemExit("router must be auto, llm, heuristic or off")
+    if cfg.provider not in ("ollama", "openai"):
+        raise SystemExit(f"provider must be ollama or openai, not {cfg.provider!r}")
+    if cfg.provider == "openai" and cfg.verify in ("guardian", "minicheck"):
+        raise SystemExit(f"verify: {cfg.verify} needs a local Ollama model; use verify: llm with provider: openai")
     if cfg.verify not in ("auto", "llm", "guardian", "minicheck", "off"):
         raise SystemExit("verify must be auto, llm, guardian, minicheck or off")
     if cfg.web_search and not cfg.searxng_url.startswith(("http://", "https://")):

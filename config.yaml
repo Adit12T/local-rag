@@ -16,6 +16,15 @@ ignore: [.git, .idea, .vscode, node_modules, target, build, dist,
 
 max_file_mb: 20          # bigger files are skipped
 
+# ---- Model provider ----
+# ollama (default): everything runs on your machine.
+# openai: any OpenAI-compatible API (OpenAI, Azure OpenAI v1, LiteLLM, vLLM). Document chunks and
+#         questions are sent to that API, so use it only for files you are allowed to send there.
+#         embed_model / chat_model then name the provider's models, e.g. text-embedding-3-small / gpt-5-mini.
+provider: ollama
+openai_base_url: https://api.openai.com/v1
+openai_api_key: ""             # better: set OPENAI_API_KEY in the environment
+
 # ---- Ollama (everything runs on your machine) ----
 ollama_url: http://localhost:11434
 embed_model: nomic-embed-text   # task prefixes for nomic / mxbai / qwen3-embedding are applied automatically
