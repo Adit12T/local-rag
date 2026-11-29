@@ -13,6 +13,16 @@ class Config:
     ignore: set[str]
     max_file_mb: float = 20
 
+    # Model provider: ollama (local, default) | openai (any OpenAI-compatible API)
+    provider: str = "ollama"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str = ""                # or the OPENAI_API_KEY environment variable
+
+    # Vector store: chroma (on disk, default) | pgvector (Postgres, e.g. Supabase)
+    vector_store: str = "chroma"
+    pgvector_url: str = ""                  # or the SUPABASE_DB_URL environment variable
+    pgvector_namespace: str = "default"     # lets several installs share one database
+
     # Ollama
     ollama_url: str = "http://localhost:11434"
     embed_model: str = "nomic-embed-text"
@@ -166,6 +176,14 @@ def load_config(path: str = "config.yaml") -> Config:
             raise SystemExit(f"{name} must be auto, on or off")
     if cfg.router not in ("auto", "llm", "heuristic", "off"):
         raise SystemExit("router must be auto, llm, heuristic or off")
+    if cfg.vector_store not in ("chroma", "pgvector"):
+        raise SystemExit(f"vector_store must be chroma or pgvector, not {cfg.vector_store!r}")
+    if cfg.vector_store == "pgvector" and not (cfg.pgvector_url or os.environ.get("SUPABASE_DB_URL")):
+        raise SystemExit("vector_store: pgvector needs pgvector_url or the SUPABASE_DB_URL environment variable")
+    if cfg.provider not in ("ollama", "openai"):
+        raise SystemExit(f"provider must be ollama or openai, not {cfg.provider!r}")
+    if cfg.provider == "openai" and cfg.verify in ("guardian", "minicheck"):
+        raise SystemExit(f"verify: {cfg.verify} needs a local Ollama model; use verify: llm with provider: openai")
     if cfg.verify not in ("auto", "llm", "guardian", "minicheck", "off"):
         raise SystemExit("verify must be auto, llm, guardian, minicheck or off")
     if cfg.web_search and not cfg.searxng_url.startswith(("http://", "https://")):
