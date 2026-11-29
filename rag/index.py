@@ -39,7 +39,6 @@ class Indexer:
         self.reranker = reranker
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(cfg.data_dir / "index.sqlite")
-        self.client = chromadb.PersistentClient(path=str(cfg.data_dir / "chroma"))
         self.lock = threading.RLock()
         self.events: deque = deque(maxlen=50)  # recent index changes, shown in the UI
         self.busy = False
@@ -51,17 +50,30 @@ class Indexer:
         signature = "|".join([INDEX_VERSION, embedder.signature, str(cfg.chunk_chars), str(cfg.chunk_overlap),
                               str(cfg.code_chunk_chars), f"ocr={bool(ocr and ocr.enabled)}"])
         previous = self.store.meta("signature")
+        self.col = self._open_vectors(cfg, rebuild=previous != signature)
         if previous != signature:
             if previous:
                 log.warning("Index settings changed; rebuilding the index")
-            for name in (COLLECTION, "documents"):  # "documents" = pre-v2 collection
-                try:
-                    self.client.delete_collection(name)
-                except Exception:
-                    pass
             self.store.clear()
         self.store.meta("signature", signature)
-        self.col = self.client.get_or_create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
+
+    @staticmethod
+    def _open_vectors(cfg: Config, rebuild: bool):
+        """Chroma on disk (default) or Postgres + pgvector (e.g. Supabase); both expose the same calls."""
+        if cfg.vector_store == "pgvector":
+            from .pgvector_store import PgVectorCollection
+            col = PgVectorCollection(cfg.pgvector_url or os.environ.get("SUPABASE_DB_URL", ""), cfg.pgvector_namespace)
+            if rebuild:
+                col.reset()
+            return col
+        client = chromadb.PersistentClient(path=str(cfg.data_dir / "chroma"))
+        if rebuild:
+            for name in (COLLECTION, "documents"):  # "documents" = pre-v2 collection
+                try:
+                    client.delete_collection(name)
+                except Exception:
+                    pass
+        return client.get_or_create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
 
     # ---------- what are we allowed to read? ----------
 

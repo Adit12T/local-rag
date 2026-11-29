@@ -21,6 +21,30 @@ jobs:
       - run: pip install -r requirements.txt httpx pytest
       - run: python -m pytest -q tests
 
+  pgvector:
+    # The pgvector store against a real Postgres, set up like Supabase (extension in the `extensions` schema).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGVECTOR_TEST_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-pgvector.txt httpx pytest
+      - name: Prepare the database like Supabase
+        run: python -c "import psycopg,os; c=psycopg.connect(os.environ['PGVECTOR_TEST_URL'],autocommit=True); c.execute('create schema if not exists extensions'); c.execute('create extension if not exists vector with schema extensions')"
+      - run: python -m pytest -q tests/test_pgvector_store.py
+
   docker:
     runs-on: ubuntu-latest
     steps:

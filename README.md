@@ -1,7 +1,11 @@
 # Local RAG
 
-Chat with the files in folders you choose. Everything runs on your machine
+[![CI](https://github.com/Adit12T/local-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/Adit12T/local-rag/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+Chat with the files in folders you choose. By default everything runs on your machine
 (Ollama + Chroma + SQLite), and the index updates itself when files change.
+Set `provider: openai` to use a hosted OpenAI-compatible API instead (see [Hosted models](#hosted-models)).
 
 ## Features
 
@@ -94,6 +98,54 @@ Chat with the files in folders you choose. Everything runs on your machine
    ```
    python -m rag
    ```
+
+## Hosted models
+
+Local Ollama is the default. Any OpenAI-compatible API works too: OpenAI, Azure OpenAI (v1 endpoint), or a
+LiteLLM / vLLM gateway. Retrieval, grading, planning, the agent and verification are the same; only the model client changes.
+
+```yaml
+provider: openai
+openai_base_url: https://api.openai.com/v1        # Azure: https://<resource>.openai.azure.com/openai/v1
+embed_model: text-embedding-3-small
+chat_model: gpt-5-mini
+```
+
+```bash
+OPENAI_API_KEY=sk-... python -m rag
+# or without editing config.yaml:
+RAG_PROVIDER=openai RAG_EMBED_MODEL=text-embedding-3-small RAG_CHAT_MODEL=gpt-5-mini OPENAI_API_KEY=sk-... python -m rag
+```
+
+- **Privacy.** Hosted mode sends document chunks and questions to the provider, and the app logs a warning
+  at start-up. Use it only for files you are allowed to send there.
+- **Switching provider or embedding model rebuilds the index,** because vectors from different models are not comparable.
+- **Verification** uses `verify: llm` with a hosted provider. Granite Guardian and MiniCheck are local Ollama models,
+  so `verify: guardian` / `minicheck` with `provider: openai` is rejected at start-up.
+- The Docker Compose files are built around local Ollama (they pull its models), so run hosted mode with `python -m rag`.
+- Structured output uses JSON Schema where the endpoint supports it and falls back to JSON mode otherwise.
+  Tool calls are translated to the OpenAI format at the client boundary, so the agent code is unchanged.
+
+## Vector store: Chroma or Postgres (Supabase)
+
+The default store is Chroma on disk. `vector_store: pgvector` keeps chunks and vectors in Postgres with
+pgvector instead, for example a Supabase project: no vector database on your disk or in the container,
+managed backups, and one database for several installs (`pgvector_namespace` keeps them apart).
+
+```bash
+pip install -r requirements-pgvector.txt
+SUPABASE_DB_URL="postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres" \
+RAG_VECTOR_STORE=pgvector python -m rag
+```
+
+- Tables are created on first use and sized to the embedding model (`rag_chunks_d768`, `rag_chunks_d1536`, ...)
+  with an HNSW cosine index. Changing the embedding model starts a new table; changing index settings clears the namespace.
+- **Row Level Security is on with no policies,** so the chunk text is never readable through Supabase's public
+  Data API (publishable / anon key). Only the direct connection string can read it: keep it secret.
+- Keyword search (FTS5), the file manifest and the embedding cache stay in the local SQLite file. A fresh
+  machine therefore indexes and embeds its files again (rows are upserted, not duplicated).
+- Tested in CI against `pgvector/pgvector:pg17` set up like Supabase (extension in the `extensions` schema),
+  and the SQL was checked on a live Supabase project.
 
 ## Run it with Docker
 
@@ -245,7 +297,8 @@ python -m pytest -q tests
 ```
 
 `tests/test_rag.py` covers chunking, indexing, hybrid search, the watcher, the API and the security
-checks. `tests/test_pipeline.py` covers grading, retries, planning, iteration, the agent's path
+checks. `tests/test_openai_client.py` covers the hosted provider against a local server that speaks the
+OpenAI format: embeddings, streaming, structured output with fallback, and tool-call translation. `tests/test_pipeline.py` covers grading, retries, planning, iteration, the agent's path
 limits, verification, web search and the API limits. `tests/test_docker_config.py` covers the Docker
 settings: `RAG_*` overrides and the polling watcher. All of them run against fakes (no Ollama needed).
 To exercise the whole app against the stand-in model:
@@ -264,23 +317,35 @@ Two more checks run in CI:
 ## Layout
 
 ```
-config.yaml            allowed paths and settings
-rag/index.py           incremental indexer, hybrid retrieval, fusion, abstention
-rag/store.py           SQLite: file manifest, FTS5 keyword index, embedding cache
-rag/loaders.py         text extraction and structure-aware chunking (Markdown, Python, brace languages)
-rag/reranker.py        optional FlashRank reranker
-rag/ocr.py             optional OCR for scanned PDF pages
-rag/chats.py           saved conversations
-rag/ollama_client.py   embeddings (with task prefixes), streaming chat, structured output
-rag/watcher.py         file watcher, debounce, periodic rescan
-rag/server.py          FastAPI app: chat, query rewriting, security, query log
-rag/pipeline.py        traditional, corrective and agentic flow (grading, planning, iteration, context)
-rag/verify.py          sentence-level answer verification and citation checks
-rag/agent.py           experimental read-only tool agent (path-bounded)
-rag/websearch.py       opt-in SearXNG client
-rag/eval.py            golden-set retrieval and answer evaluation
-rag/static/index.html  chat UI
-Dockerfile             app image (Python 3.12, non-root, healthcheck)
-docker-compose*.yml    app + Ollama; host-Ollama and GPU variants
-sample-docs/           what the container indexes until you set RAG_DOCS
+config.yaml              allowed paths and settings
+
+rag/                     the application
+  Indexing      loaders.py        text extraction and structure-aware chunking (Markdown, Python, brace languages)
+                ocr.py            optional OCR for scanned PDF pages
+                index.py          incremental indexer, hybrid retrieval, fusion, abstention
+                store.py          SQLite: file manifest, FTS5 keyword index, embedding cache
+                watcher.py        file watcher, debounce, periodic rescan
+  Answering     pipeline.py       traditional, corrective and agentic flow (grading, planning, iteration, context)
+                reranker.py       optional FlashRank reranker
+                verify.py         sentence-level answer verification and citation checks
+                agent.py          experimental read-only tool agent (path-bounded)
+                websearch.py      opt-in SearXNG client
+                pgvector_store.py optional Postgres + pgvector store (e.g. Supabase), same calls as Chroma
+  Models        ollama_client.py  local Ollama: embeddings (with task prefixes), streaming chat, structured output
+                openai_client.py  hosted OpenAI-compatible APIs, same interface
+  App           server.py         FastAPI app: chat, query rewriting, security, query log
+                chats.py          saved conversations
+                config.py         settings, RAG_* environment overrides, validation
+                static/index.html chat UI
+  Quality       eval.py           golden-set retrieval and answer evaluation
+
+eval/                    golden questions for rag.eval
+tests/                   pytest suites, the stand-in model (fake_ollama.py), real-Ollama smoke test, browser test (ui/)
+sample-docs/             what the container indexes until you set RAG_DOCS
+Dockerfile               app image (Python 3.12, non-root, healthcheck)
+docker-compose*.yml      app + Ollama; host-Ollama and GPU variants
 ```
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright © 2026 Aditya Tripathi.
