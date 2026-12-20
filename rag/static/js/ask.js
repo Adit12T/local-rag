@@ -179,6 +179,7 @@ function stepText(s) {
       : `Tool ${s.n}: ${s.tool}(${Object.values(s.args || {}).join(', ')})${s.ok ? '' : ' — refused/failed'}${s.grade ? ' → ' + s.grade : ''}`;
     case 'agent_done': return `Agent: ${s.steps} step${s.steps === 1 ? '' : 's'}, ${s.evidence} source${s.evidence === 1 ? '' : 's'}, overall ${s.grade} (${s.reason})`;
     case 'recheck': return s.new_chunks ? `Self-check: searched for ${s.queries.length} unsupported statement${s.queries.length === 1 ? '' : 's'}, ${s.new_chunks} new source${s.new_chunks === 1 ? '' : 's'}` : 'Self-check: no further sources for the unsupported statements';
+    case 'guard_chunks': return `Guard: ${s.chunks} passage(s) in ${s.files.join(', ')} contain instructions aimed at the assistant` + (s.action === 'drop' ? ' — dropped' : ' — kept as untrusted data');
     case 'overview': return `Overview: read ${s.chunks} passages spread over ${s.documents} document${s.documents === 1 ? '' : 's'}`;
     case 'verify': return `Checking the answer against the sources (${s.backend})`;
     case 'fallback': return `Fallback: ${s.reason}`;

@@ -180,6 +180,8 @@ def _strips(text: str) -> list[str]:
 
 class Pipeline:
     def __init__(self, cfg, llm, indexer, reranker=None):
+        from .guard import Guard
+        self.guard = Guard(cfg, llm)
         self.cfg, self.llm, self.indexer = cfg, llm, indexer
         self.reranker = reranker if reranker is not None else getattr(indexer, "reranker", None)
         small = is_small_model(getattr(llm, "chat_model", ""))
@@ -428,7 +430,8 @@ class Pipeline:
 
     # ---------- main entry ----------
 
-    def run(self, question: str, history: list[dict], filters: dict | None = None, web_query: str | None = None):
+    def run(self, question: str, history: list[dict], filters: dict | None = None, web_query: str | None = None,
+            chunk_guard: str | None = None):
         """Yields events for the client; the last one is {"type": "_result", ...} for the server."""
         t0, llm = time.time(), Counted(self.llm)
         # Drop empty filters, but never the access filter: acl == [] means "nothing readable", not "no filter".
@@ -462,6 +465,16 @@ class Pipeline:
             if dropped:
                 yield {"type": "step", "stage": "refine", "kept": kept, "dropped": dropped}
 
+        guard_mode = chunk_guard or ("flag" if self.cfg.guard_retrieved == "auto" else self.cfg.guard_retrieved)
+        if hits and guard_mode != "off":
+            kept, flagged = self.guard.clean_chunks(hits)
+            if flagged:
+                yield {"type": "step", "stage": "guard_chunks", "action": guard_mode, "chunks": len(flagged),
+                       "files": sorted({h["name"] for h in flagged})}
+                if guard_mode == "drop":
+                    hits = kept
+                    if not hits:
+                        grade, closest = "incorrect", []
         sources = self.sources_payload(hits or closest)
         yield {"type": "sources", "query": plan["query"], "abstain": grade == "incorrect", "grade": grade,
                "route": plan["route"], "sources": sources}
@@ -479,7 +492,7 @@ class Pipeline:
 
         yield {"type": "_result", "answer": answer, "sources": sources, "plan": plan, "grade": grade, "best": best,
                "abstain": grade == "incorrect", "verification": verification, "revised": revised,
-               "citations": citations,
+               "citations": citations, "context": [h.get("text", "") for h in hits],
                "llm_calls": llm.calls, "total_ms": round((time.time() - t0) * 1000),
                "hits": [{k: h.get(k) for k in ("id", "source", "heading", "dense", "bm25", "rrf", "rerank", "query")}
                         for h in hits]}

@@ -99,6 +99,22 @@ class Config:
     rescan_minutes: float = 10
     watch_polling: bool = False             # poll for changes instead of OS events (network drives, some Docker mounts)
 
+    # Guardrails (all modes) and the Support chatbot
+    guard_retrieved: str = "auto"           # auto (support: drop, ask: flag) | drop | flag | off: injected instructions in documents
+    guard_pii: str = "redact"               # support input: redact | block | off
+    guard_model: str = ""                   # e.g. granite3-guardian:2b (Apache 2.0): harm + jailbreak check on support input
+    guard_presidio: bool = False            # also use Microsoft Presidio for names/locations (pip install presidio-analyzer)
+    guard_extra_patterns: list[str] = field(default_factory=list)  # more regexes that mark prompt injection
+    support_name: str = "Support assistant"
+    support_greeting: str = "Hi! Ask me anything about our products and policies."
+    support_topics: list[str] = field(default_factory=list)  # e.g. [billing, shipping, account access]; empty = the indexed docs
+    support_faq: str = ""                   # YAML file of {q, a} canned answers (seeds the editor in the Support tab)
+    support_faq_threshold: float = 0.85     # cosine similarity needed to give a canned answer (no model call)
+    support_topic_threshold: float = 0.35   # below this (and nothing found in the docs) the question is off-topic
+    support_handoff_after: int = 2          # consecutive "not found" answers before offering a human
+    support_webhook: str = ""               # optional URL that receives new handoff tickets (JSON POST)
+    support_escalation_message: str = "I've passed this to our team. Someone will get back to you."
+
     # Access control (enterprise knowledge base): local users, groups, per-folder rules
     access_control: bool = False
     default_groups: list[str] = field(default_factory=lambda: ["all"])  # files that match no rule
@@ -150,7 +166,8 @@ def env_overrides(environ=None) -> dict:
         if raw is None:
             continue
         kind = hints[name]
-        if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups", "lab_rerank_models"):
+        if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups", "lab_rerank_models",
+                    "support_topics", "guard_extra_patterns"):
             out[name] = [v.strip() for v in raw.split(",") if v.strip()]
         elif name == "data_dir":
             out[name] = raw
@@ -189,6 +206,12 @@ def load_config(path: str = "config.yaml") -> Config:
     for name in ("rerank", "ocr", "iterate", "agent_mode"):
         if getattr(cfg, name) not in ("auto", "on", "off"):
             raise SystemExit(f"{name} must be auto, on or off")
+    if cfg.guard_retrieved not in ("auto", "drop", "flag", "off"):
+        raise SystemExit("guard_retrieved must be auto, drop, flag or off")
+    if cfg.guard_pii not in ("redact", "block", "off"):
+        raise SystemExit("guard_pii must be redact, block or off")
+    if cfg.support_webhook and not cfg.support_webhook.startswith(("http://", "https://")):
+        raise SystemExit("support_webhook must be an http(s) URL")
     if cfg.fusion not in ("rrf", "convex"):
         raise SystemExit("fusion must be rrf or convex")
     cfg.fusion_alpha = max(0.0, min(cfg.fusion_alpha, 1.0))
