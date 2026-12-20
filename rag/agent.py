@@ -97,6 +97,23 @@ class Agent:
         files = (filters or {}).get("files")
         return not (is_file and files and str(real) not in files)
 
+    def _readable(self, real: Path, filters: dict | None) -> bool:
+        """Access control: a file is readable only if its label is in the user's allowed labels."""
+        acl = (filters or {}).get("acl")
+        if acl is None:
+            return True
+        label = self.indexer.store.acl_of(str(real)) or self.indexer.policy.label(str(real))
+        return label in acl
+
+    def _readable_dir(self, real: Path, filters: dict | None) -> bool:
+        """A folder is shown only if it holds at least one indexed file the user may read
+        (so folder names of restricted areas do not leak)."""
+        acl = (filters or {}).get("acl")
+        if acl is None:
+            return True
+        prefix = str(real).rstrip("/") + "/"
+        return any(p.startswith(prefix) and self.indexer.store.acl_of(p) in acl for p in self.indexer.store.paths())
+
     def _allowed_dir(self, real: Path) -> bool:
         for root in self.cfg.paths:
             if root.is_dir() and (real == root or root in real.parents):
@@ -119,7 +136,8 @@ class Agent:
         if ext:
             ext = ext if ext.startswith(".") else "." + ext
             exts = [ext] if not exts or ext in exts else exts
-        result = self.indexer.search(query, roots=roots, exts=exts, mode=mode, files=(filters or {}).get("files"))
+        result = self.indexer.search(query, roots=roots, exts=exts, mode=mode, files=(filters or {}).get("files"),
+                                     acl=(filters or {}).get("acl"))
         if trace is not None:
             trace.append({"query": query, "grade": result["grade"], "best": result["best"]})
         if result["grade"] == "incorrect":
@@ -133,7 +151,8 @@ class Agent:
 
     def _read(self, args, evidence, filters=None):
         real = self._resolve(args.get("path"))
-        if real is None or not self.indexer.is_allowed(real) or not self._in_filters(real, filters, True):
+        if (real is None or not self.indexer.is_allowed(real) or not self._in_filters(real, filters, True)
+                or not self._readable(real, filters)):
             return "error: that file is not in the allowed folders (or its type is not indexed or filtered out)"
         section = str(args.get("section") or "").strip().lower()[:200]
         sections = load_sections(real, self.cfg.code_chunk_chars, getattr(self.indexer, "ocr", None))
@@ -151,15 +170,17 @@ class Agent:
 
     def _list(self, args, filters=None):
         real = self._resolve(args.get("path"))
-        if real is None or not self._allowed_dir(real) or not self._in_filters(real, filters, False):
-            return "error: not an allowed folder. Allowed: " + ", ".join(str(p) for p in self.cfg.paths)
+        if (real is None or not self._allowed_dir(real) or not self._in_filters(real, filters, False)
+                or not self._readable_dir(real, filters)):
+            return "error: not an allowed folder"
         entries = []
         for child in sorted(real.iterdir()):
             if child.name in self.cfg.ignore or child.is_symlink():
                 continue
             if child.is_dir():
-                entries.append(child.name + "/")
-            elif child.suffix.lower() in self.cfg.extensions:
+                if self._readable_dir(child, filters):
+                    entries.append(child.name + "/")
+            elif child.suffix.lower() in self.cfg.extensions and self._readable(child, filters):
                 entries.append(child.name)
             if len(entries) >= LIST_LIMIT:
                 entries.append("…")
@@ -202,7 +223,8 @@ class Agent:
                      + ("\n".join(lines) or "no relevant results").replace("</tool_result", "<\\/tool_result")
                      + "\n</tool_result>")
         hint = ("\nThe question has these parts: " + "; ".join(sub_queries)) if sub_queries else ""
-        scope = ", ".join((filters or {}).get("roots") or [str(p) for p in self.cfg.paths])
+        scope = ", ".join((filters or {}).get("roots")
+                          or [str(p) for p in self.cfg.paths if not p.is_dir() or self._readable_dir(p, filters)])
         messages = [{"role": "system", "content": SYSTEM},
                     {"role": "user", "content": f"Question: {question}{hint}\nAllowed folders: {scope}{first}"}]
         steps, finished = 0, "no more tool calls"

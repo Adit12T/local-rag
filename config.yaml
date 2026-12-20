@@ -6,9 +6,9 @@ paths:
   # - ~/Desktop/important.pdf
 
 # File types to index (anything else is ignored).
-extensions: [.txt, .md, .rst, .pdf, .docx, .csv, .json, .yaml, .yml, .xml,
-             .html, .java, .kt, .py, .js, .ts, .tsx, .sql, .properties,
-             .gradle, .sh, .edi, .log]
+extensions: [.txt, .md, .rst, .pdf, .docx, .csv, .tsv, .xlsx, .json, .yaml, .yml, .xml,
+             .html, .htm, .java, .kt, .py, .js, .ts, .tsx, .go, .cs, .rs, .sql, .properties,
+             .gradle, .sh, .edi, .log, .png, .jpg, .jpeg, .webp]
 
 # Folder / file names skipped anywhere in the tree.
 ignore: [.git, .idea, .vscode, node_modules, target, build, dist,
@@ -36,6 +36,7 @@ pgvector_namespace: default    # separate installs sharing one database
 # ---- Ollama (everything runs on your machine) ----
 ollama_url: http://localhost:11434
 embed_model: nomic-embed-text   # task prefixes for nomic / mxbai / qwen3-embedding are applied automatically
+                                # stronger (Apache 2.0, 1024-dim): qwen3-embedding:0.6b — changing it rebuilds the index
 chat_model: llama3.2            # any chat model you have pulled; qwen3:4b or qwen3:8b turn on agentic RAG (agent_mode: auto)
 num_ctx: 8192                   # context window sent to Ollama, so sources + history are not cut off
 temperature: 0.1
@@ -52,9 +53,24 @@ rrf_k: 60                # reciprocal rank fusion constant
 top_k: 6                 # chunks sent to the model
 max_per_file: 3          # at most this many chunks from a single file
 rerank: auto             # auto = use the reranker if installed | on | off
-rerank_model: ms-marco-MiniLM-L-12-v2
+rerank_model: ms-marco-MiniLM-L-12-v2   # FlashRank model, or cross-encoder:BAAI/bge-reranker-v2-m3
+                                        # (Apache 2.0, stronger, needs requirements-rerank-ce.txt)
+rerank_revision: ""       # pin the Hugging Face revision of a cross-encoder model
+lab_rerank_models: []     # extra rerankers to compare in the Search Lab tab
+fusion: rrf               # rrf (reciprocal rank fusion) | convex (weighted, normalised scores)
+fusion_alpha: 0.5         # convex only: weight of the vector side (0-1)
+adaptive_fusion: true     # per query: codes / identifiers / quotes lean on keywords, questions on vectors
+mmr_lambda: 0.0           # 0 = off; 0.7 = drop near-duplicate chunks in favour of new information
 rerank_min_score: 0.01   # with reranker: answer "not found" if the best score is below this
 min_dense_score: 0.25    # without reranker: "not found" if no keyword hit and similarity below this
+
+# ---- Tables and images (multimodal) ----
+multimodal: true         # tables in DOCX/XLSX/CSV/HTML/Markdown (+ PDF with requirements-multimodal.txt) become
+                         # row chunks you can search, and SQL tables in the Data tab
+vision_model: ""         # e.g. granite3.2-vision:2b or qwen2.5vl:3b (ollama pull ...): describe images and charts.
+                         # Runs in the background (10-60 s per image on a CPU); descriptions are cached
+max_images_per_file: 20
+min_image_kb: 8          # skip tiny embedded images (icons, bullets)
 
 # ---- Scanned PDFs ----
 ocr: auto                # auto = OCR pages without a text layer if the OCR packages are installed | on | off
@@ -112,6 +128,58 @@ debounce_seconds: 1.5    # wait for a file to stop changing before re-indexing
 rescan_minutes: 10       # safety-net full rescan (catches missed events, e.g. network drives)
 watch_polling: false     # true = poll every 2 s instead of OS file events (use if edits are not picked up,
                          # e.g. some network drives or Docker bind mounts)
+
+# ---- Guardrails and the Support chatbot (Support tab) ----
+guard_retrieved: auto        # documents that contain instructions aimed at the assistant (indirect prompt
+                             # injection): auto = dropped in Support, flagged in Ask | drop | flag | off
+guard_pii: redact            # Support input with card numbers, SSNs, keys, emails...: redact | block | off
+guard_model: ""              # e.g. granite3-guardian:2b (Apache 2.0, ollama pull): extra harm/jailbreak check
+guard_presidio: false        # also detect names/locations with Microsoft Presidio (pip install presidio-analyzer)
+guard_extra_patterns: []     # more regexes that mark a prompt-injection attempt
+support_name: Support assistant
+support_greeting: "Hi! Ask me anything about our products and policies."
+support_topics: []           # e.g. [billing, shipping, account access]; questions far from these are refused
+support_faq: ""              # YAML list of {q, a}: canned answers given without calling the model
+support_faq_threshold: 0.85
+support_topic_threshold: 0.35
+support_handoff_after: 2     # "not found" answers in a row before a ticket is opened for a person
+support_webhook: ""          # optional: new tickets are POSTed here as JSON (e.g. your helpdesk)
+support_escalation_message: "I've passed this to our team. Someone will get back to you."
+
+# ---- Research assistant (Research tab) ----
+# Plan (you approve or edit it) -> budgeted searches -> evidence cards with verified quotes ->
+# sections written from the cards -> every cited sentence checked -> report (Markdown / Word).
+research_model: ""           # e.g. qwen3:8b; empty = chat_model (3B models get a fixed outline and quote-based cards)
+
+# ---- Chat with your database (Data tab) ----
+# Questions become read-only SQL (checked by sqlglot, LIMIT added, read-only session, timeout).
+# Use a database user that can only SELECT. Keep passwords out of this file: use url_env.
+# Tables found in your documents are always available as the "documents" source (DuckDB).
+databases: []
+#  - name: shop
+#    url: sqlite:///~/data/shop.db
+#    groups: [analysts]               # with access control on: who may query it (no groups = admins only)
+#    hidden_columns: [customers.email, users.password_hash]
+#  - name: warehouse
+#    url_env: WAREHOUSE_DB_URL        # e.g. postgresql+psycopg://reader:...@host/db (pip install -r requirements-sql.txt)
+#    tables: [orders, customers]      # optional allowlist
+#  - name: sales
+#    csv: [~/data/sales.csv, ~/data/regions.csv]
+sql_model: ""                # e.g. qwen2.5-coder:7b (best small text-to-SQL model on Ollama); empty = chat_model
+sql_timeout_s: 15
+sql_retries: 2
+sql_row_limit: 200
+
+# ---- Access control (enterprise knowledge base) ----
+# Off: one user, everything readable. On: sign-in required; each folder can be limited to groups.
+# Create the first admin with:  python -m rag users add <name> --admin
+access_control: false
+default_groups: [all]    # who may read files that match no rule ("all" = every signed-in user)
+access_rules: []         # seeds the Admin tab on first start, e.g.
+#  - {path: ~/Documents/notes/hr, groups: [hr]}
+#  - {path: ~/Documents/notes/eng, groups: [eng, leads]}
+session_hours: 12
+session_idle_minutes: 120
 
 # ---- Server ----
 data_dir: ./rag_data

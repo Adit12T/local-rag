@@ -128,6 +128,22 @@ class Ollama:
         text = self._post("/api/chat", payload).json().get("message", {}).get("content", "")
         return not guardian_risk(text)
 
+    def describe_image(self, model: str, data: bytes, prompt: str) -> str:
+        """Caption an image with a local vision model (e.g. granite3.2-vision:2b, qwen2.5vl:3b)."""
+        import base64
+        payload = {"model": model, "stream": False, "think": False,
+                   "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(data).decode()]}],
+                   "options": {"temperature": 0, "num_ctx": self.options["num_ctx"]}}
+        return self._post("/api/chat", payload).json().get("message", {}).get("content", "")[:2000]
+
+    def guardian_harm(self, model: str, text: str, risk: str = "harm") -> bool:
+        """True if Granite Guardian finds `risk` (harm, jailbreak, social_bias, profanity, violence,
+        sexual_content, unethical_behavior) in a user message."""
+        payload = {"model": model, "stream": False, "think": False,
+                   "messages": [{"role": "system", "content": risk}, {"role": "user", "content": text[:4000]}],
+                   "options": {"temperature": 0, "num_ctx": self.options["num_ctx"]}}
+        return guardian_risk(self._post("/api/chat", payload).json().get("message", {}).get("content", ""))
+
     def check(self, model: str, document: str, claim: str) -> bool:
         """Grounding check with a fact-checking model such as bespoke-minicheck (answers Yes/No)."""
         payload = {"model": model, "prompt": f"Document: {document}\nClaim: {claim}", "stream": False,

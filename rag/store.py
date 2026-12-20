@@ -29,15 +29,18 @@ class Store:
         self.lock = threading.RLock()
         with self.lock, self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime REAL, size INTEGER,"
-                            " sha TEXT, chunks INTEGER, indexed_at REAL, pending INTEGER DEFAULT 0)")
+                            " sha TEXT, chunks INTEGER, indexed_at REAL, pending INTEGER DEFAULT 0, acl TEXT DEFAULT 'all')")
+            if "acl" not in [r[1] for r in self.db.execute("PRAGMA table_info(files)")]:
+                self.db.execute("ALTER TABLE files ADD COLUMN acl TEXT DEFAULT 'all'")
             self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
             self.db.execute("CREATE TABLE IF NOT EXISTS embed_cache (key TEXT PRIMARY KEY, vec BLOB, used REAL)")
         try:
             with self.lock, self.db:
+                self.db.execute("DROP TABLE IF EXISTS chunks_fts")  # pre-ACL layout (rebuilt from files)
                 self.db.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, heading, name,"
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts2 USING fts5(text, heading, name,"
                     " chunk_id UNINDEXED, path UNINDEXED, root UNINDEXED, ext UNINDEXED, ord UNINDEXED,"
-                    " tokenize='porter unicode61 remove_diacritics 2')")
+                    " acl UNINDEXED, tokenize='porter unicode61 remove_diacritics 2')")
             self.fts = True
         except sqlite3.OperationalError:  # this Python's SQLite was built without FTS5
             self.fts = False
@@ -45,24 +48,42 @@ class Store:
     # ---------- manifest ----------
 
     def get(self, path: str):
-        """(mtime, size, sha) for a fully indexed file, else None."""
+        """(mtime, size, sha, acl) for a fully indexed file, else None."""
         with self.lock:
-            return self.db.execute("SELECT mtime, size, sha FROM files WHERE path=? AND pending=0", (path,)).fetchone()
+            return self.db.execute("SELECT mtime, size, sha, acl FROM files WHERE path=? AND pending=0",
+                                   (path,)).fetchone()
+
+    def acl_of(self, path: str) -> str | None:
+        with self.lock:
+            row = self.db.execute("SELECT acl FROM files WHERE path=?", (path,)).fetchone()
+        return row[0] if row else None
+
+    def set_acl(self, path: str, acl: str):
+        with self.lock, self.db:
+            if self.fts:
+                self.db.execute("UPDATE chunks_fts2 SET acl=? WHERE path=?", (acl, path))
+            self.db.execute("UPDATE files SET acl=? WHERE path=?", (acl, path))
+
+    def labels(self) -> list[str]:
+        """Every ACL label in use (for the retrieval pre-filter)."""
+        with self.lock:
+            return [r[0] for r in self.db.execute("SELECT DISTINCT acl FROM files")]
 
     def touch(self, path: str, mtime: float, size: int):
         with self.lock, self.db:
             self.db.execute("UPDATE files SET mtime=?, size=? WHERE path=?", (mtime, size, path))
 
-    def replace_file(self, path: str, mtime: float, size: int, sha: str, rows: list[dict]):
+    def replace_file(self, path: str, mtime: float, size: int, sha: str, rows: list[dict], acl: str = "all"):
         """Atomically swap a file's keyword rows and manifest row; leaves it marked pending."""
         with self.lock, self.db:
             if self.fts:
-                self.db.execute("DELETE FROM chunks_fts WHERE path=?", (path,))
+                self.db.execute("DELETE FROM chunks_fts2 WHERE path=?", (path,))
                 self.db.executemany(
-                    "INSERT INTO chunks_fts (text, heading, name, chunk_id, path, root, ext, ord)"
-                    " VALUES (:text, :heading, :name, :id, :path, :root, :ext, :ord)", rows)
-            self.db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,1)",
-                            (path, mtime, size, sha, len(rows), time.time()))
+                    "INSERT INTO chunks_fts2 (text, heading, name, chunk_id, path, root, ext, ord, acl)"
+                    " VALUES (:text, :heading, :name, :id, :path, :root, :ext, :ord, :acl)",
+                    [{**r, "acl": acl} for r in rows])
+            self.db.execute("INSERT OR REPLACE INTO files (path, mtime, size, sha, chunks, indexed_at, pending, acl)"
+                            " VALUES (?,?,?,?,?,?,1,?)", (path, mtime, size, sha, len(rows), time.time(), acl))
 
     def clear_pending(self, path: str):
         with self.lock, self.db:
@@ -71,14 +92,14 @@ class Store:
     def delete_file(self, path: str):
         with self.lock, self.db:
             if self.fts:
-                self.db.execute("DELETE FROM chunks_fts WHERE path=?", (path,))
+                self.db.execute("DELETE FROM chunks_fts2 WHERE path=?", (path,))
             self.db.execute("DELETE FROM files WHERE path=?", (path,))
 
     def clear(self):
         with self.lock, self.db:
             self.db.execute("DELETE FROM files")
             if self.fts:
-                self.db.execute("DELETE FROM chunks_fts")
+                self.db.execute("DELETE FROM chunks_fts2")
 
     def paths(self) -> list[str]:
         with self.lock:
@@ -99,20 +120,21 @@ class Store:
     # ---------- keyword search ----------
 
     def documents(self) -> list[tuple]:
-        """(path, size, mtime, chunks, indexed_at) for every fully indexed file."""
+        """(path, size, mtime, chunks, indexed_at, acl) for every fully indexed file."""
         with self.lock:
-            return self.db.execute("SELECT path, size, mtime, chunks, indexed_at FROM files"
+            return self.db.execute("SELECT path, size, mtime, chunks, indexed_at, acl FROM files"
                                    " WHERE pending=0 ORDER BY path").fetchall()
 
     def keyword_search(self, query: str, limit: int, roots: list[str] | None = None,
-                       exts: list[str] | None = None, files: list[str] | None = None) -> list[dict]:
+                       exts: list[str] | None = None, files: list[str] | None = None,
+                       acl: list[str] | None = None) -> list[dict]:
         match = fts_query(query)
-        if not self.fts or not match:
+        if not self.fts or not match or acl == []:
             return []
-        sql = ("SELECT chunk_id, path, name, heading, ord, text, bm25(chunks_fts, 1.0, 2.0, 2.0) AS rank"
-               " FROM chunks_fts WHERE chunks_fts MATCH ?")
+        sql = ("SELECT chunk_id, path, name, heading, ord, text, bm25(chunks_fts2, 1.0, 2.0, 2.0) AS rank"
+               " FROM chunks_fts2 WHERE chunks_fts2 MATCH ?")
         args: list = [match]
-        for column, values in (("root", roots), ("ext", exts), ("path", files)):
+        for column, values in (("root", roots), ("ext", exts), ("path", files), ("acl", acl)):
             if values:
                 sql += f" AND {column} IN ({','.join('?' * len(values))})"
                 args += values

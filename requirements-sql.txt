@@ -1,0 +1,8 @@
+# Data tab: SQLite and CSV need only the base requirements below; servers need their driver.
+sqlglot>=25          # MIT: SQL parsing and validation
+sqlalchemy>=2.0      # MIT
+duckdb>=1.0          # MIT: CSV files and document tables
+# Drivers (install the ones you use):
+# psycopg[binary]>=3.1   # PostgreSQL (LGPL-3.0, used as a library)
+# pymysql>=1.1           # MySQL / MariaDB (MIT)
+# pyodbc>=5.0            # SQL Server / Azure SQL (MIT) + Microsoft ODBC Driver 18

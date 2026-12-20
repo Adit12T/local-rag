@@ -17,6 +17,7 @@ import re
 import time
 
 from .agent import GRADES, Agent
+from .citations import ground, locate
 from .loaders import CODE, SEP
 from .verify import Verifier
 from . import websearch
@@ -179,6 +180,8 @@ def _strips(text: str) -> list[str]:
 
 class Pipeline:
     def __init__(self, cfg, llm, indexer, reranker=None):
+        from .guard import Guard
+        self.guard = Guard(cfg, llm)
         self.cfg, self.llm, self.indexer = cfg, llm, indexer
         self.reranker = reranker if reranker is not None else getattr(indexer, "reranker", None)
         small = is_small_model(getattr(llm, "chat_model", ""))
@@ -419,7 +422,7 @@ class Pipeline:
 
     @staticmethod
     def sources_payload(hits):
-        return [{"n": i, "name": h["name"], "path": h["source"], "heading": h.get("heading", ""),
+        return [{"n": i, "name": h["name"], "path": h["source"], "heading": h.get("heading", ""), **locate(h),
                  "score": h.get("score", 0), "preview": h["text"][:400], "web": bool(h.get("web")),
                  **({"expanded": h["expanded"]} if h.get("expanded") else {}),
                  **({"refined": h["refined"]} if h.get("refined") else {})}
@@ -427,10 +430,12 @@ class Pipeline:
 
     # ---------- main entry ----------
 
-    def run(self, question: str, history: list[dict], filters: dict | None = None, web_query: str | None = None):
+    def run(self, question: str, history: list[dict], filters: dict | None = None, web_query: str | None = None,
+            chunk_guard: str | None = None):
         """Yields events for the client; the last one is {"type": "_result", ...} for the server."""
         t0, llm = time.time(), Counted(self.llm)
-        filters = {k: v for k, v in (filters or {}).items() if v}
+        # Drop empty filters, but never the access filter: acl == [] means "nothing readable", not "no filter".
+        filters = {k: v for k, v in (filters or {}).items() if v or (k == "acl" and v is not None)}
 
         if web_query:  # the user approved this exact web query in the UI
             plan = {"query": web_query, "route": "web", "sub_queries": [], "how": "user"}
@@ -460,19 +465,34 @@ class Pipeline:
             if dropped:
                 yield {"type": "step", "stage": "refine", "kept": kept, "dropped": dropped}
 
+        guard_mode = chunk_guard or ("flag" if self.cfg.guard_retrieved == "auto" else self.cfg.guard_retrieved)
+        if hits and guard_mode != "off":
+            kept, flagged = self.guard.clean_chunks(hits)
+            if flagged:
+                yield {"type": "step", "stage": "guard_chunks", "action": guard_mode, "chunks": len(flagged),
+                       "files": sorted({h["name"] for h in flagged})}
+                if guard_mode == "drop":
+                    hits = kept
+                    if not hits:
+                        grade, closest = "incorrect", []
         sources = self.sources_payload(hits or closest)
         yield {"type": "sources", "query": plan["query"], "abstain": grade == "incorrect", "grade": grade,
                "route": plan["route"], "sources": sources}
 
-        verification, revised = None, False
+        verification, revised, citations = None, False, None
         if grade == "incorrect":
             answer = yield from self._not_found(plan, web_query, filters)
         else:
             answer, verification, revised, hits, sources = yield from self._answer(
                 question, history, hits, llm, plan, grade, filters, web_query, sources)
+            # Exact supporting quote for every [n], located in the source text by code (never by the model).
+            citations = ground(answer, hits, verification)
+            if citations["items"] or citations["uncited"]:
+                yield {"type": "citations", **citations}
 
         yield {"type": "_result", "answer": answer, "sources": sources, "plan": plan, "grade": grade, "best": best,
                "abstain": grade == "incorrect", "verification": verification, "revised": revised,
+               "citations": citations, "context": [h.get("text", "") for h in hits],
                "llm_calls": llm.calls, "total_ms": round((time.time() - t0) * 1000),
                "hits": [{k: h.get(k) for k in ("id", "source", "heading", "dense", "bm25", "rrf", "rerank", "query")}
                         for h in hits]}
@@ -543,7 +563,8 @@ class Pipeline:
 
     def _not_found(self, plan: dict, web_query: str | None, filters: dict):
         status = self.indexer.status()
-        failure = next((e["detail"] for e in status["events"] if e["action"] == "error"), "")
+        failure = "" if filters.get("acl") is not None else next(
+            (e["detail"] for e in status["events"] if e["action"] == "error"), "")
         if web_query:
             answer = "The web search returned no usable results."
         elif filters.get("files"):

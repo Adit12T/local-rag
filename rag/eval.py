@@ -2,6 +2,7 @@
 
     python -m rag.eval eval/golden.yaml             # retrieval: hit@k and MRR per retrieval mode
     python -m rag.eval eval/golden.yaml --answers   # also full answers: plain vs corrective/agentic pipeline
+    python -m rag.eval eval/golden.yaml --record nightly --fail-below hit@5=0.8   # CI gate + dashboard run
 
 Golden file entries:
 
@@ -115,6 +116,9 @@ def main():
     parser.add_argument("golden", nargs="?", default="eval/golden.yaml")
     parser.add_argument("-c", "--config", default="config.yaml")
     parser.add_argument("--answers", action="store_true", help="also generate answers (slow: calls the chat model)")
+    parser.add_argument("--record", metavar="NAME", help="also save a retrieval run under this name to the Eval tab")
+    parser.add_argument("--fail-below", action="append", default=[], metavar="METRIC=VALUE",
+                        help="exit with status 1 if the hybrid run scores below this, e.g. hit@5=0.8 (repeatable)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
 
@@ -137,6 +141,30 @@ def main():
         name = mode + (" + rerank" if rerank else "")
         print(f"{name:<18}{r['hit@1']:>8.2f}{r['hit@5']:>8.2f}{r['hit@10']:>8.2f}{r['mrr']:>8.2f}"
               f"{r['min_top_score']:>10.3f}{r['median_top_score']:>12.3f}")
+    if args.record:
+        from .evals import EvalStore, Runner, aggregate
+        store = EvalStore(cfg.data_dir / "eval.sqlite")
+        ds = store.dataset_id(Path(args.golden).stem, "cli")
+        if not store.cases(ds):
+            store.add_cases(ds, golden)
+        cases = store.cases(ds)
+        run = store.new_run(ds, args.record, "retrieval", {}, {"embed": cfg.embed_model}, len(cases), "cli")
+        runner = Runner(store, cfg, llm, indexer, reranker, None)
+        rows = []
+        for case in cases:
+            row = runner.one(case, "retrieval", indexer, None, False)
+            rows.append(row)
+            store.put_result(run, case["id"], row)
+        store.finish_run(run, aggregate(rows))
+        print(f"\nRecorded run #{run} ({args.record}) in the Eval tab.")
+    failed = []
+    hybrid = evaluate(indexer, golden, "hybrid", indexer.reranker.enabled) if args.fail_below else {}
+    for rule in args.fail_below:
+        metric, _, value = rule.partition("=")
+        if metric not in hybrid:
+            raise SystemExit(f"--fail-below: unknown metric {metric!r} (use hit@1, hit@5, hit@10 or mrr)")
+        if hybrid[metric] < float(value):
+            failed.append(f"{metric} {hybrid[metric]:.3f} < {float(value):.3f}")
     if last and last["missed"]:
         print("\nNot found by the last mode:")
         for q in last["missed"]:
@@ -145,6 +173,9 @@ def main():
           "threshold (rerank_min_score, or min_dense_score without a reranker) safely below it, and set\n"
           "crag_correct_score near the median.")
 
+    if failed:
+        print("\nREGRESSION: " + "; ".join(failed))
+        raise SystemExit(1)
     if not args.answers:
         return
     print(f"\nAnswers: {len(golden)} questions (this calls the chat model)\n")

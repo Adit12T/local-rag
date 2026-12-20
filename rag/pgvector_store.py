@@ -15,7 +15,8 @@ import re
 log = logging.getLogger("rag.pgvector")
 
 _NAME = re.compile(r"^[a-z_][a-z0-9_]{0,40}$")
-COLUMNS = ("source", "name", "heading", "chunk", "root", "ext", "mtime")
+COLUMNS = ("source", "name", "heading", "chunk", "root", "ext", "mtime", "acl")
+N = len(COLUMNS)
 # Schema-qualified so it works whatever the connection's search_path is (Supabase keeps pgvector in `extensions`).
 COSINE = "operator(extensions.<=>)"
 
@@ -61,6 +62,7 @@ class PgVectorCollection:
                   root text, ext text, mtime double precision, document text not null,
                   embedding extensions.vector({int(dim)}) not null,
                   primary key (namespace, id))""")
+            self._sql(f"alter table public.{table} add column if not exists acl text not null default 'all'")
             self._sql(f"alter table public.{table} enable row level security")
             self._sql(f"create index if not exists {table}_source_idx on public.{table} (namespace, source)")
             self._sql(f"create index if not exists {table}_embedding_idx on public.{table} "
@@ -80,14 +82,23 @@ class PgVectorCollection:
             return
         table = self._ensure(len(embeddings[0]))
         rows = [(self.namespace, i, m["source"], m.get("name"), m.get("heading", ""), m["chunk"], m.get("root"),
-                 m.get("ext"), m.get("mtime"), d, _vector(e))
+                 m.get("ext"), m.get("mtime"), m.get("acl", "all"), d, _vector(e))
                 for i, d, e, m in zip(ids, documents, embeddings, metadatas)]
         with self.conn.cursor() as cur:
             cur.executemany(
                 f"insert into public.{table} (namespace, id, {', '.join(COLUMNS)}, document, embedding) "
-                f"values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::extensions.vector) "
+                f"values (%s, %s, {', '.join(['%s'] * N)}, %s, %s::extensions.vector) "
                 "on conflict (namespace, id) do update set document = excluded.document, "
-                "embedding = excluded.embedding, heading = excluded.heading, mtime = excluded.mtime", rows)
+                "embedding = excluded.embedding, heading = excluded.heading, mtime = excluded.mtime, "
+                "acl = excluded.acl", rows)
+
+    def update(self, ids, metadatas) -> None:
+        """Only the access label is ever updated in place (see Indexer._relabel_in_place)."""
+        if self.dim is None or not ids:
+            return
+        with self.conn.cursor() as cur:
+            cur.executemany(f"update public.{self._table(self.dim)} set acl = %s where namespace = %s and id = %s",
+                            [(m.get("acl", "all"), self.namespace, i) for i, m in zip(ids, metadatas)])
 
     def delete(self, where: dict) -> None:
         if self.dim is not None:
@@ -106,7 +117,8 @@ class PgVectorCollection:
             f"order by embedding {COSINE} %s::extensions.vector limit %s",
             (vector, self.namespace, *params, vector, int(n_results)))
         return {"ids": [[r[0] for r in rows]], "documents": [[r[1] for r in rows]],
-                "metadatas": [[dict(zip(COLUMNS, r[2:9])) for r in rows]], "distances": [[float(r[9]) for r in rows]]}
+                "metadatas": [[dict(zip(COLUMNS, r[2:2 + N])) for r in rows]],
+                "distances": [[float(r[2 + N]) for r in rows]]}
 
     def get(self, ids, include=None) -> dict:
         if self.dim is None or not ids:
@@ -136,7 +148,7 @@ def _where(where: dict | None) -> tuple[str, list]:
     sql, params = "", []
     for cond in conds:
         (field, op), = cond.items()
-        if field not in ("root", "ext", "source") or set(op) != {"$in"}:
+        if field not in ("root", "ext", "source", "acl") or set(op) != {"$in"}:
             raise ValueError(f"unsupported filter {cond}")
         sql += f" and {field} = any(%s)"
         params.append(list(op["$in"]))

@@ -526,10 +526,16 @@ def test_steps_and_verification_are_saved_with_the_chat(env):
 
 
 def test_ui_never_injects_html():
-    html = (Path(__file__).resolve().parent.parent / "rag" / "static" / "index.html").read_text()
-    script = html.split("<script>", 1)[1]
-    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-        assert sink not in script, sink
+    static = Path(__file__).resolve().parent.parent / "rag" / "static"
+    html = (static / "index.html").read_text()
+    assert "<script>" not in html and not re.search(r"\son[a-z]+=", html)  # no inline JS (the CSP forbids it)
+    scripts = sorted((static / "js").glob("*.js"))
+    assert len(scripts) >= 3
+    for js in scripts:
+        code = js.read_text()
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                     "setTimeout('", 'setTimeout("'):
+            assert sink not in code, (js.name, sink)
 
 
 def test_yaml_on_off_booleans_are_accepted(tmp_path):
