@@ -543,7 +543,8 @@ class Pipeline:
 
     def _not_found(self, plan: dict, web_query: str | None, filters: dict):
         status = self.indexer.status()
-        failure = next((e["detail"] for e in status["events"] if e["action"] == "error"), "")
+        failure = "" if filters.get("acl") is not None else next(
+            (e["detail"] for e in status["events"] if e["action"] == "error"), "")
         if web_query:
             answer = "The web search returned no usable results."
         elif filters.get("files"):

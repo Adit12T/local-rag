@@ -93,6 +93,13 @@ class Config:
     rescan_minutes: float = 10
     watch_polling: bool = False             # poll for changes instead of OS events (network drives, some Docker mounts)
 
+    # Access control (enterprise knowledge base): local users, groups, per-folder rules
+    access_control: bool = False
+    default_groups: list[str] = field(default_factory=lambda: ["all"])  # files that match no rule
+    access_rules: list[dict] = field(default_factory=list)  # [{path: ~/docs/hr, groups: [hr]}]; seeds the admin UI
+    session_hours: float = 12
+    session_idle_minutes: float = 120
+
     # Server
     data_dir: Path = Path("./rag_data")
     host: str = "127.0.0.1"
@@ -137,10 +144,12 @@ def env_overrides(environ=None) -> dict:
         if raw is None:
             continue
         kind = hints[name]
-        if name in ("paths", "extensions", "ignore", "allowed_hosts"):
+        if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups"):
             out[name] = [v.strip() for v in raw.split(",") if v.strip()]
         elif name == "data_dir":
             out[name] = raw
+        elif name == "access_rules":
+            continue  # structured; config.yaml or the admin UI only
         elif kind in (bool, int, float, str):
             out[name] = _env_value(name, raw, kind)
         else:  # str | None

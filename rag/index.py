@@ -17,13 +17,14 @@ from pathlib import Path
 
 import chromadb
 
+from .access import AccessPolicy
 from .config import Config
 from .loaders import SEP, build_chunks
 from .store import Store
 
 log = logging.getLogger("rag.index")
 
-INDEX_VERSION = "3"  # bump when chunking or stored fields change, to force a rebuild
+INDEX_VERSION = "4"  # bump when chunking or stored fields change, to force a rebuild
 COLLECTION = "documents_v2"
 
 
@@ -38,6 +39,7 @@ class Indexer:
         self.embedder = embedder  # .embed_documents(list[str]), .embed_query(str), .signature
         self.reranker = reranker
         self.upload_dir: Path | None = None  # set by the server when uploads are on
+        self.policy = AccessPolicy(False)    # replaced by the server when access control is on
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(cfg.data_dir / "index.sqlite")
         self.lock = threading.RLock()
@@ -117,8 +119,10 @@ class Indexer:
             cached.update(fresh)
         return [cached[k] for k in keys]
 
-    def index_file(self, path: Path) -> str:
-        """Index one file if new/changed. Returns added | updated | unchanged | skipped | removed."""
+    def index_file(self, path: Path, force: bool = False) -> str:
+        """Index one file if new/changed. Returns added | updated | unchanged | skipped | removed.
+        `force` re-writes it even if unchanged (used when its access label changed; vectors come
+        from the embedding cache, so nothing is re-embedded)."""
         if not self.is_allowed(path):
             return self.remove_path(path) and "removed" or "skipped"
         real = path.resolve()
@@ -127,19 +131,21 @@ class Indexer:
             try:
                 st = real.stat()
                 known = self.store.get(key)
-                if known and known[0] == st.st_mtime and known[1] == st.st_size:
+                label = self.policy.label(key)
+                force = force or bool(known and known[3] != label)
+                if known and not force and known[0] == st.st_mtime and known[1] == st.st_size:
                     return "unchanged"
                 sha = hashlib.sha256(real.read_bytes()).hexdigest()
-                if known and known[2] == sha:  # touched but content identical
+                if known and not force and known[2] == sha:  # touched but content identical
                     self.store.touch(key, st.st_mtime, st.st_size)
                     return "unchanged"
                 root = self._root_of(key)
-                label = root.name if root.is_file() else f"{root.name}/{real.relative_to(root).as_posix()}"
+                where = root.name if root.is_file() else f"{root.name}/{real.relative_to(root).as_posix()}"
                 chunks = build_chunks(real, self.cfg.chunk_chars, self.cfg.chunk_overlap, self.cfg.code_chunk_chars,
                                       self.ocr)
                 # A one-line "where am I" header is embedded with each chunk so it keeps its context.
                 vectors = self._embed_documents(
-                    [f"File: {label}{SEP + h if h else ''}\n\n{t}" for h, t in chunks]) if chunks else []
+                    [f"File: {where}{SEP + h if h else ''}\n\n{t}" for h, t in chunks]) if chunks else []
             except Exception as e:  # unreadable / half-written file, or Ollama down: retried on next event/rescan
                 log.warning("Could not index %s: %s", key, e)
                 self._event("error", key, str(e))
@@ -148,7 +154,7 @@ class Indexer:
             prefix = hashlib.sha1(key.encode()).hexdigest()[:20]
             rows = [{"id": f"{prefix}:{i}", "text": t, "heading": h, "name": real.name, "path": key,
                      "root": str(root), "ext": real.suffix.lower(), "ord": i} for i, (h, t) in enumerate(chunks)]
-            self.store.replace_file(key, st.st_mtime, st.st_size, sha, rows)  # marked pending
+            self.store.replace_file(key, st.st_mtime, st.st_size, sha, rows, label)  # marked pending
             self.col.delete(where={"source": key})
             for i in range(0, len(rows), 2000):
                 part = rows[i : i + 2000]
@@ -157,11 +163,12 @@ class Indexer:
                     documents=[r["text"] for r in part],
                     embeddings=vectors[i : i + 2000],
                     metadatas=[{"source": key, "name": r["name"], "heading": r["heading"], "chunk": r["ord"],
-                                "root": r["root"], "ext": r["ext"], "mtime": st.st_mtime} for r in part],
+                                "root": r["root"], "ext": r["ext"], "mtime": st.st_mtime, "acl": label}
+                               for r in part],
                 )
             self.store.clear_pending(key)
 
-            action = "updated" if known else "added"
+            action = "relabelled" if (known and known[2] == sha) else "updated" if known else "added"
             if not chunks:
                 self._event("warning", key, "no extractable text" + (" (scanned PDF?)" if key.endswith(".pdf") else ""))
             else:
@@ -186,7 +193,7 @@ class Indexer:
     def sync(self, scope: Path | None = None) -> dict:
         """Bring the index in line with disk, for everything or just one subtree."""
         scopes = [scope] if scope else self.cfg.paths
-        stats = {"added": 0, "updated": 0, "removed": 0, "unchanged": 0, "skipped": 0}
+        stats = {"added": 0, "updated": 0, "relabelled": 0, "removed": 0, "unchanged": 0, "skipped": 0}
         self.busy = True
         try:
             for root in scopes:
@@ -212,11 +219,11 @@ class Indexer:
 
     # ---------- retrieval ----------
 
-    def _dense(self, query: str, n: int, roots, exts, files=None) -> list[dict]:
+    def _dense(self, query: str, n: int, roots, exts, files=None, acl=None) -> list[dict]:
         total = self.col.count()
-        if total == 0:
+        if total == 0 or acl == []:
             return []
-        conds = [{f: {"$in": v}} for f, v in (("root", roots), ("ext", exts), ("source", files)) if v]
+        conds = [{f: {"$in": v}} for f, v in (("root", roots), ("ext", exts), ("source", files), ("acl", acl)) if v]
         where = None if not conds else conds[0] if len(conds) == 1 else {"$and": conds}
         res = self.col.query(query_embeddings=[self.embedder.embed_query(query)], n_results=min(n, total), where=where)
         return [
@@ -228,13 +235,16 @@ class Indexer:
     def search(self, query: str, k: int | None = None, roots: list[str] | None = None,
                exts: list[str] | None = None, mode: str | None = None, rerank: bool = True,
                extra_queries: list[str] | None = None, dense_texts: list[str] | None = None,
-               files: list[str] | None = None) -> dict:
+               files: list[str] | None = None, acl: list[str] | None = None) -> dict:
         """Hybrid search for `query` (plus any alternative phrasings), graded CRAG-style.
 
         Every query contributes a dense and a keyword ranking; `dense_texts` (e.g. a HyDE passage)
         contribute dense rankings only. All rankings are fused with RRF, then reranked against
         `query`. Returns {"hits", "grade", "best", "abstain", "trace"}, where grade is
         correct | ambiguous | incorrect.
+
+        `acl` is the access pre-filter: only chunks whose label is in the list are considered at all
+        (None = no filter, [] = nothing readable). It is applied inside both retrievers, before ranking.
         """
         cfg, t0 = self.cfg, time.time()
         k = k or cfg.top_k
@@ -245,15 +255,15 @@ class Indexer:
         rankings, dense_n, keyword_n, keyword_hit = [], 0, 0, False
         for q in queries:
             if mode != "keyword":
-                rankings.append(self._dense(q, cfg.candidates, roots, exts, files))
+                rankings.append(self._dense(q, cfg.candidates, roots, exts, files, acl))
                 dense_n += len(rankings[-1])
             if mode != "dense":
-                rankings.append(self.store.keyword_search(q, cfg.candidates, roots, exts, files))
+                rankings.append(self.store.keyword_search(q, cfg.candidates, roots, exts, files, acl))
                 keyword_n += len(rankings[-1])
                 keyword_hit = keyword_hit or bool(rankings[-1])
         if mode != "keyword":
             for text in dense_texts or []:
-                rankings.append(self._dense(text, cfg.candidates, roots, exts, files))
+                rankings.append(self._dense(text, cfg.candidates, roots, exts, files, acl))
 
         # Reciprocal rank fusion: score = sum over rankings of 1 / (rrf_k + rank)
         pool: dict[str, dict] = {}
@@ -329,17 +339,35 @@ class Indexer:
 
     # ---------- status ----------
 
-    def documents(self) -> list[dict]:
-        """Every indexed file, for the document picker."""
+    def documents(self, principal=None) -> list[dict]:
+        """Indexed files the principal may read (all of them when principal is None), for the picker."""
         out = []
-        for path, size, mtime, chunks, indexed_at in self.store.documents():
+        for path, size, mtime, chunks, indexed_at, acl in self.store.documents():
             root = self._root_of(path)
-            if root is None:
+            if root is None or (principal is not None and not principal.can_read(acl)):
                 continue
             out.append({"path": path, "name": Path(path).name, "size": size, "mtime": mtime, "chunks": chunks,
-                        "indexed_at": indexed_at, "folder": root.name,
+                        "indexed_at": indexed_at, "folder": root.name, "acl": acl,
                         "uploaded": bool(self.upload_dir and _is_under(path, str(self.upload_dir)))})
         return out
+
+    def acl_filter(self, principal) -> list[str] | None:
+        """The `acl` argument for search() for this principal (None = no filter)."""
+        return self.policy.allowed_labels(principal, self.store.labels()) if principal is not None else None
+
+    def can_read(self, principal, path: str) -> bool:
+        """For tools that open a path directly: the indexed label if known, else the policy's."""
+        if principal is None or principal.admin or not self.policy.enabled:
+            return True
+        return principal.can_read(self.store.acl_of(path) or self.policy.label(path))
+
+    def relabel(self) -> int:
+        """Re-stamp files whose access rules changed. Returns how many were re-written."""
+        n = 0
+        for path in self.store.paths():
+            if self.store.acl_of(path) != self.policy.label(path):
+                n += self.index_file(Path(path), force=True) in ("relabelled", "updated")
+        return n
 
     def overview(self, path: str, n: int) -> list[dict]:
         """Up to n chunks spread evenly over one file (always its start and end), in order.
@@ -358,18 +386,24 @@ class Indexer:
     def _event(self, action: str, path: str, detail: str = ""):
         self.events.appendleft({"time": time.time(), "action": action, "path": path, "detail": detail})
 
-    def status(self) -> dict:
-        files, chunks = self.store.totals()
-        exts = sorted({Path(p).suffix.lower() for p in self.store.paths()})
+    def status(self, principal=None) -> dict:
+        docs = self.documents(principal)
+        files, chunks = (self.store.totals() if principal is None or principal.admin
+                         else (len(docs), sum(d["chunks"] for d in docs)))
+        readable = {d["path"] for d in docs}
+        exts = sorted({Path(p).suffix.lower() for p in readable})
+        paths = [str(p) for p in self.cfg.paths
+                 if principal is None or principal.admin or any(_is_under(d, str(p)) for d in readable)]
+        events = [e for e in self.events if principal is None or principal.admin or e["path"] in readable]
         return {
             "files": files,
             "chunks": chunks,
             "busy": self.busy,
             "last_sync": self.last_sync,
-            "paths": [str(p) for p in self.cfg.paths],
+            "paths": paths,
             "extensions": exts,
             "mode": self.cfg.retrieval_mode if self.store.fts else "dense",
             "reranker": bool(self.reranker and self.reranker.enabled),
             "ocr": bool(self.ocr and self.ocr.enabled),
-            "events": list(self.events)[:15],
+            "events": events[:15],
         }
