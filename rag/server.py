@@ -219,8 +219,13 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if auth is not None and request.state.principal is None:
             return JSONResponse({"error": "sign in first", "login": True, "setup_needed": auth.count_users() == 0},
                                 status_code=401)
+        modes = set(ctx.extras.get("modes", []))
+        if not p.admin:
+            modes.discard("admin")
+            if "evaluator" not in p.groups:
+                modes.discard("eval")
         return {"user": p.name, "groups": sorted(p.groups), "admin": p.admin, "csrf": request.state.csrf,
-                "access_control": cfg.access_control, "modes": sorted(ctx.extras.get("modes", []))}
+                "access_control": cfg.access_control, "modes": sorted(modes)}
 
     # ---------------- index ----------------
 
@@ -356,6 +361,8 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if req.mode == "support" and support is None:
             return JSONResponse({"error": "support mode is not available"}, status_code=400)
 
+        trace_id = uuid.uuid4().hex[:16]  # joins the answer, the query log and thumbs feedback
+
         def stream():
             t0 = time.time()
             cid, past = req.conversation_id, req.history
@@ -386,12 +393,13 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
                     chats.add(cid, "user", result.get("question_logged", req.question))
                     chats.add(cid, "assistant", result["answer"], {
                         "sources": result["sources"], "abstain": result["abstain"], "query": result["plan"]["query"],
-                        "steps": steps, "verification": verification, "revised": result["revised"]})
+                        "steps": steps, "verification": verification, "revised": result["revised"],
+                        "trace_id": trace_id, **({"citations": result["citations"]} if result.get("citations") else {})})
                 yield json.dumps({"type": "done", "llm_calls": result["llm_calls"],
-                                  "ms": round((time.time() - t0) * 1000), "trace_id": result.get("trace_id")}) + "\n"
+                                  "ms": round((time.time() - t0) * 1000), "trace_id": trace_id}) + "\n"
                 v = result["verification"] or {}
                 ctx.log_query({"time": t0, "user": p.name, "mode": req.mode, "conversation": cid,
-                               "trace_id": result.get("trace_id"),
+                               "trace_id": trace_id,
                                "question": result.get("question_logged", req.question),
                                "query": result["plan"]["query"],
                                "route": result["plan"]["route"], "sub_queries": result["plan"]["sub_queries"],

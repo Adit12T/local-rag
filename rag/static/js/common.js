@@ -156,3 +156,17 @@ function chart(spec) {
 }
 function fmtMs(ms) { return ms == null ? '' : ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms'; }
 function pct(x) { return x == null ? '–' : (100 * x).toFixed(1) + '%'; }
+
+// Thumbs up/down under an answer; joins the query log through the trace id.
+function addFeedback(box, traceId) {
+  const row = el('div', 'row feedback'), up = el('button', '', '👍'), down = el('button', '', '👎'), note = el('span', 'muted');
+  up.type = down.type = 'button'; up.title = 'Good answer'; down.title = 'Bad answer';
+  const send = async (thumb) => {
+    let comment = '';
+    if (thumb < 0) comment = prompt('What was wrong? (optional)') || '';
+    try { await apiJson('/api/feedback', {method: 'POST', body: {trace_id: traceId, thumb, comment}}); note.textContent = 'Thanks.'; up.disabled = down.disabled = true; }
+    catch (e) { note.textContent = e.message; }
+  };
+  up.onclick = () => send(1); down.onclick = () => send(-1);
+  row.append(up, down, note); box.append(row);
+}

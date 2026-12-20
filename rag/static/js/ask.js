@@ -243,6 +243,7 @@ $('chats').onchange = async () => {
       for (const st of m.steps || []) addStep(box, st);
       addSources(box, m.sources, m.abstain);
       if (m.verification) showVerification(span, box, m.verification);
+      if (m.trace_id) addFeedback(box, m.trace_id);
     }
     chat.append(box);
     history.push({role: m.role, content: m.content});
@@ -271,7 +272,7 @@ async function ask(question, webQuery) {
   chat.append(el('div', 'msg user', webQuery ? `${question}\n(search the web for: ${webQuery})` : question));
   const bot = el('div', 'msg bot'), text = el('span', '', '…'); bot.append(text); chat.append(bot);
   bot.scrollIntoView({block: 'end'});
-  let answer = '', sources = [], abstain = false, offer = null, verification = null;
+  let answer = '', sources = [], abstain = false, offer = null, verification = null, traceId = null;
   const filters = selected.size ? {roots: [], exts: [], files: [...selected]}
     : {roots: $('fRoot').value ? [$('fRoot').value] : [], exts: $('fExt').value ? [$('fExt').value] : []};
   try {
@@ -303,12 +304,14 @@ async function ask(question, webQuery) {
         }
         else if (m.type === 'verification') { verification = m; showVerification(text, bot, m); }
         else if (m.type === 'web_offer') offer = m.query;
+        else if (m.type === 'done') traceId = m.trace_id;
         else if (m.type === 'error') { text.className = 'err'; text.textContent = m.text; }
       }
       bot.scrollIntoView({block: 'end'});
     }
   } catch (err) { text.className = 'err'; text.textContent = String(err); }
   addSources(bot, sources, abstain);
+  if (traceId && answer) addFeedback(bot, traceId);
   if (offer) {
     const btn = el('button', 'webbtn', `Search the web for: "${offer}"`);
     btn.type = 'button';
