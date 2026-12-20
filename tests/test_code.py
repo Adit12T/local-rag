@@ -110,8 +110,12 @@ def app_for(repo, llm=None, **cfg_kw):
     return app, llm
 
 
+needs_ts = pytest.mark.skipif(not __import__("importlib").util.find_spec("tree_sitter_python"), reason="pip install -r requirements-code.txt")
+
+
 # ---------------------------------------------------------------- extraction
 
+@needs_ts
 def test_python_java_ts_symbols_and_refs():
     p = Parsers()
     syms, refs = extract("orders.py", ORDERS, p)
@@ -160,6 +164,7 @@ def test_pagerank_prefers_focus():
 
 # ---------------------------------------------------------------- API
 
+@needs_ts
 def test_repos_symbols_map_and_file(repo):
     app, _ = app_for(repo)
     c = TestClient(app, base_url="http://localhost")
@@ -179,6 +184,7 @@ def test_repos_symbols_map_and_file(repo):
     assert c.get("/api/code/map", params={"repo": "/etc"}).status_code == 404
 
 
+@needs_ts
 def test_code_chat_cites_lines_and_uses_tools(repo):
     llm = ScriptLLM()
     llm.tool_script = [[("grep", {"pattern": "def retry_payment"})],

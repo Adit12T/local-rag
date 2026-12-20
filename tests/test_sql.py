@@ -165,6 +165,7 @@ def test_postgres_session_is_read_only_and_timed_out():
 
 
 def test_mysql_and_sqlserver_dialects():
+    pytest.importorskip("pymysql")  # optional driver (requirements-sql.txt)
     assert open_source({"name": "m", "url": "mysql+pymysql://u:p@127.0.0.1:1/db"}).dialect == "mysql"
     assert "TOP 10" in validate("SELECT name FROM customers", "tsql", T, limit=10)
     with pytest.raises(ValueError):
