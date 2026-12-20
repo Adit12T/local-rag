@@ -119,6 +119,13 @@ class Config:
     support_webhook: str = ""               # optional URL that receives new handoff tickets (JSON POST)
     support_escalation_message: str = "I've passed this to our team. Someone will get back to you."
 
+    # Chat with your database (Data tab)
+    databases: list[dict] = field(default_factory=list)  # [{name, url | url_env | csv, groups, tables, hidden_columns}]
+    sql_model: str = ""                     # e.g. qwen2.5-coder:7b; empty = chat_model
+    sql_timeout_s: float = 15
+    sql_retries: int = 2                    # self-correction attempts after a refused or failing query
+    sql_row_limit: int = 200
+
     # Access control (enterprise knowledge base): local users, groups, per-folder rules
     access_control: bool = False
     default_groups: list[str] = field(default_factory=lambda: ["all"])  # files that match no rule
@@ -175,7 +182,7 @@ def env_overrides(environ=None) -> dict:
             out[name] = [v.strip() for v in raw.split(",") if v.strip()]
         elif name == "data_dir":
             out[name] = raw
-        elif name == "access_rules":
+        elif name in ("access_rules", "databases"):
             continue  # structured; config.yaml or the admin UI only
         elif kind in (bool, int, float, str):
             out[name] = _env_value(name, raw, kind)
@@ -216,6 +223,11 @@ def load_config(path: str = "config.yaml") -> Config:
         raise SystemExit("guard_pii must be redact, block or off")
     if cfg.support_webhook and not cfg.support_webhook.startswith(("http://", "https://")):
         raise SystemExit("support_webhook must be an http(s) URL")
+    cfg.sql_retries = max(0, min(cfg.sql_retries, 3))
+    cfg.sql_row_limit = max(1, min(cfg.sql_row_limit, 5000))
+    names = [d.get("name") for d in cfg.databases if isinstance(d, dict)]
+    if len(names) != len(cfg.databases) or not all(names) or len(set(names)) != len(names) or "documents" in names:
+        raise SystemExit("each entry under databases: needs a unique name (and 'documents' is reserved)")
     if cfg.fusion not in ("rrf", "convex"):
         raise SystemExit("fusion must be rrf or convex")
     cfg.fusion_alpha = max(0.0, min(cfg.fusion_alpha, 1.0))

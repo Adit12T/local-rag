@@ -146,6 +146,25 @@ support_handoff_after: 2     # "not found" answers in a row before a ticket is o
 support_webhook: ""          # optional: new tickets are POSTed here as JSON (e.g. your helpdesk)
 support_escalation_message: "I've passed this to our team. Someone will get back to you."
 
+# ---- Chat with your database (Data tab) ----
+# Questions become read-only SQL (checked by sqlglot, LIMIT added, read-only session, timeout).
+# Use a database user that can only SELECT. Keep passwords out of this file: use url_env.
+# Tables found in your documents are always available as the "documents" source (DuckDB).
+databases: []
+#  - name: shop
+#    url: sqlite:///~/data/shop.db
+#    groups: [analysts]               # with access control on: who may query it (no groups = admins only)
+#    hidden_columns: [customers.email, users.password_hash]
+#  - name: warehouse
+#    url_env: WAREHOUSE_DB_URL        # e.g. postgresql+psycopg://reader:...@host/db (pip install -r requirements-sql.txt)
+#    tables: [orders, customers]      # optional allowlist
+#  - name: sales
+#    csv: [~/data/sales.csv, ~/data/regions.csv]
+sql_model: ""                # e.g. qwen2.5-coder:7b (best small text-to-SQL model on Ollama); empty = chat_model
+sql_timeout_s: 15
+sql_retries: 2
+sql_row_limit: 200
+
 # ---- Access control (enterprise knowledge base) ----
 # Off: one user, everything readable. On: sign-in required; each folder can be limited to groups.
 # Create the first admin with:  python -m rag users add <name> --admin
