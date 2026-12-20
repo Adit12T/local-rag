@@ -119,6 +119,9 @@ class Config:
     support_webhook: str = ""               # optional URL that receives new handoff tickets (JSON POST)
     support_escalation_message: str = "I've passed this to our team. Someone will get back to you."
 
+    # Research assistant (Research tab)
+    research_model: str = ""                # e.g. qwen3:8b for planning and writing; empty = chat_model
+
     # Chat with your database (Data tab)
     databases: list[dict] = field(default_factory=list)  # [{name, url | url_env | csv, groups, tables, hidden_columns}]
     sql_model: str = ""                     # e.g. qwen2.5-coder:7b; empty = chat_model

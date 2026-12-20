@@ -146,6 +146,11 @@ support_handoff_after: 2     # "not found" answers in a row before a ticket is o
 support_webhook: ""          # optional: new tickets are POSTed here as JSON (e.g. your helpdesk)
 support_escalation_message: "I've passed this to our team. Someone will get back to you."
 
+# ---- Research assistant (Research tab) ----
+# Plan (you approve or edit it) -> budgeted searches -> evidence cards with verified quotes ->
+# sections written from the cards -> every cited sentence checked -> report (Markdown / Word).
+research_model: ""           # e.g. qwen3:8b; empty = chat_model (3B models get a fixed outline and quote-based cards)
+
 # ---- Chat with your database (Data tab) ----
 # Questions become read-only SQL (checked by sqlglot, LIMIT added, read-only session, timeout).
 # Use a database user that can only SELECT. Keep passwords out of this file: use url_env.
