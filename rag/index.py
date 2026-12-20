@@ -10,6 +10,7 @@ per file. `abstain` is set when nothing retrieved looks relevant.
 import hashlib
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -26,6 +27,79 @@ log = logging.getLogger("rag.index")
 
 INDEX_VERSION = "4"  # bump when chunking or stored fields change, to force a rebuild
 COLLECTION = "documents_v2"
+
+
+_CODEY = re.compile(r"[A-Za-z]+[A-Z_][A-Za-z0-9_]*|\w+\.\w+|\w*\d\w*|[A-Z]{2,}")
+_QUESTION = re.compile(r"^\s*(how|why|what|when|where|which|who|explain|describe|compare|can|should|is|are|does)\b", re.I)
+
+
+def fusion_weights(query: str, cfg) -> dict:
+    """Retriever weights for this query. Exact tokens (quoted text, identifiers, error codes, version
+    numbers) favour keywords; long natural-language questions favour vectors."""
+    if cfg.fusion == "convex":
+        w = {"dense": cfg.fusion_alpha, "bm25": 1 - cfg.fusion_alpha}
+    else:
+        w = {"dense": 1.0, "bm25": 1.0}
+    if not cfg.adaptive_fusion:
+        return w
+    words = re.findall(r"\S+", query)
+    exact = '"' in query or "`" in query or any(_CODEY.fullmatch(t.strip("?.,:;()'")) for t in words)
+    if exact:
+        w["bm25"] *= 1.5
+    elif len(words) >= 7 and _QUESTION.match(query):
+        w["dense"] *= 1.3
+    elif len(words) <= 2:
+        w["bm25"] *= 1.2
+    return w
+
+
+def fuse(rankings: list[tuple[str, list[dict]]], method: str, weights: dict, rrf_k: int) -> list[dict]:
+    """Merge retriever rankings. rrf: weighted reciprocal rank fusion, summed over every ranking.
+    convex: per retriever, the chunk's best min-max-normalised score (dense similarity or BM25),
+    then the weighted sum over retrievers. Keeps per-retriever ranks for inspection."""
+    pool: dict[str, dict] = {}
+    best_norm: dict[str, dict[str, float]] = {}
+    for kind, results in rankings:
+        w = weights.get(kind, 1.0)
+        raw = [h.get(kind, 0.0) for h in results]
+        lo, hi = (min(raw), max(raw)) if raw else (0.0, 0.0)
+        for rank, hit in enumerate(results, 1):
+            entry = pool.setdefault(hit["id"], {**hit, "rrf": 0.0})
+            for f in ("dense", "bm25"):
+                if f in hit:
+                    entry[f] = max(entry.get(f, hit[f]), hit[f])
+            entry[kind + "_rank"] = min(entry.get(kind + "_rank", rank), rank)
+            if method == "convex":
+                norm = (hit.get(kind, 0.0) - lo) / (hi - lo) if hi > lo else 1.0
+                b = best_norm.setdefault(hit["id"], {})
+                b[kind] = max(b.get(kind, 0.0), norm)
+            else:
+                entry["rrf"] += w / (rrf_k + rank)
+    if method == "convex":
+        for cid, per in best_norm.items():
+            pool[cid]["rrf"] = sum(weights.get(k, 1.0) * v for k, v in per.items())
+    return sorted(pool.values(), key=lambda h: h["rrf"], reverse=True)
+
+
+def _wordset(text: str) -> set:
+    return set(re.findall(r"\w{3,}", text.lower()))
+
+
+def mmr(ranked: list[dict], lam: float, n: int) -> list[dict]:
+    """Maximal marginal relevance with lexical (Jaccard) redundancy: cheap, needs no vectors, and
+    works for keyword-only hits too. Relevance = the current ranking score, normalised."""
+    key = "rerank" if "rerank" in ranked[0] else "rrf"
+    top = max(h.get(key, 0) for h in ranked) or 1.0
+    sets = [_wordset(h["text"]) for h in ranked]
+    chosen, left = [], list(range(len(ranked)))
+    while left and len(chosen) < n:
+        def gain(i):
+            red = max((len(sets[i] & sets[j]) / (len(sets[i] | sets[j]) or 1) for j in chosen), default=0.0)
+            return lam * ranked[i].get(key, 0) / top - (1 - lam) * red
+        best = max(left, key=gain)
+        chosen.append(best)
+        left.remove(best)
+    return [ranked[i] for i in chosen] + [ranked[i] for i in left]
 
 
 def _is_under(path: str, parent: str) -> bool:
@@ -132,11 +206,13 @@ class Indexer:
                 st = real.stat()
                 known = self.store.get(key)
                 label = self.policy.label(key)
-                force = force or bool(known and known[3] != label)
+                if known and known[3] != label and known[0] == st.st_mtime and known[1] == st.st_size:
+                    self._relabel_in_place(key, label)  # only the access label changed
+                    return "relabelled"
                 if known and not force and known[0] == st.st_mtime and known[1] == st.st_size:
                     return "unchanged"
                 sha = hashlib.sha256(real.read_bytes()).hexdigest()
-                if known and not force and known[2] == sha:  # touched but content identical
+                if known and not force and known[2] == sha and known[3] == label:  # touched but content identical
                     self.store.touch(key, st.st_mtime, st.st_size)
                     return "unchanged"
                 root = self._root_of(key)
@@ -235,7 +311,7 @@ class Indexer:
     def search(self, query: str, k: int | None = None, roots: list[str] | None = None,
                exts: list[str] | None = None, mode: str | None = None, rerank: bool = True,
                extra_queries: list[str] | None = None, dense_texts: list[str] | None = None,
-               files: list[str] | None = None, acl: list[str] | None = None) -> dict:
+               files: list[str] | None = None, acl: list[str] | None = None, reranker=None) -> dict:
         """Hybrid search for `query` (plus any alternative phrasings), graded CRAG-style.
 
         Every query contributes a dense and a keyword ranking; `dense_texts` (e.g. a HyDE passage)
@@ -255,29 +331,22 @@ class Indexer:
         rankings, dense_n, keyword_n, keyword_hit = [], 0, 0, False
         for q in queries:
             if mode != "keyword":
-                rankings.append(self._dense(q, cfg.candidates, roots, exts, files, acl))
-                dense_n += len(rankings[-1])
+                rankings.append(("dense", self._dense(q, cfg.candidates, roots, exts, files, acl)))
+                dense_n += len(rankings[-1][1])
             if mode != "dense":
-                rankings.append(self.store.keyword_search(q, cfg.candidates, roots, exts, files, acl))
-                keyword_n += len(rankings[-1])
-                keyword_hit = keyword_hit or bool(rankings[-1])
+                rankings.append(("bm25", self.store.keyword_search(q, cfg.candidates, roots, exts, files, acl)))
+                keyword_n += len(rankings[-1][1])
+                keyword_hit = keyword_hit or bool(rankings[-1][1])
         if mode != "keyword":
             for text in dense_texts or []:
-                rankings.append(self._dense(text, cfg.candidates, roots, exts, files, acl))
+                rankings.append(("dense", self._dense(text, cfg.candidates, roots, exts, files, acl)))
 
-        # Reciprocal rank fusion: score = sum over rankings of 1 / (rrf_k + rank)
-        pool: dict[str, dict] = {}
-        for results in rankings:
-            for rank, hit in enumerate(results, 1):
-                entry = pool.setdefault(hit["id"], {**hit, "rrf": 0.0})
-                for f in ("dense", "bm25"):
-                    if f in hit:
-                        entry[f] = max(entry.get(f, hit[f]), hit[f])
-                entry["rrf"] += 1 / (cfg.rrf_k + rank)
-        ranked = sorted(pool.values(), key=lambda h: h["rrf"], reverse=True)[: cfg.candidates]
+        weights = fusion_weights(query, cfg) if mode == "hybrid" else {"dense": 1.0, "bm25": 1.0}
+        ranked = fuse(rankings, cfg.fusion, weights, cfg.rrf_k)[: cfg.candidates]
         t_retrieve = time.time()
 
-        scores = self.reranker.rerank(query, ranked) if (rerank and self.reranker) else None
+        reranker = reranker or self.reranker
+        scores = reranker.rerank(query, ranked) if (rerank and reranker) else None
         if scores is not None:
             for hit, s in zip(ranked, scores):
                 hit["rerank"] = round(s, 4)
@@ -296,6 +365,8 @@ class Indexer:
             else:
                 grade = "correct" if best >= cfg.crag_correct_dense else "ambiguous"
 
+        if cfg.mmr_lambda > 0 and len(ranked) > 2:
+            ranked = mmr(ranked, cfg.mmr_lambda, k * 2)
         hits, per_file = [], {}
         # diversity: at most max_per_file chunks from one file, unless the user picked a few documents
         cap = k if files and len(files) <= 3 else cfg.max_per_file
@@ -303,6 +374,7 @@ class Indexer:
             if per_file.get(hit["source"], 0) < cap:
                 per_file[hit["source"]] = per_file.get(hit["source"], 0) + 1
                 hit["rrf"] = round(hit["rrf"], 4)
+                hit["fused"] = hit["rrf"]
                 hit["score"] = hit.get("rerank", hit["rrf"])
                 hit["query"] = query
                 hits.append(hit)
@@ -314,6 +386,8 @@ class Indexer:
             "best": round(float(best), 4),
             "abstain": grade == "incorrect",
             "trace": {"mode": mode, "reranked": scores is not None, "queries": len(queries),
+                      "fusion": cfg.fusion, "weights": {k: round(v, 2) for k, v in weights.items()},
+                      "mmr": cfg.mmr_lambda,
                       "dense_n": dense_n, "keyword_n": keyword_n,
                       "retrieve_ms": round((t_retrieve - t0) * 1000), "rerank_ms": round((time.time() - t_retrieve) * 1000)},
         }
@@ -360,6 +434,19 @@ class Indexer:
         if principal is None or principal.admin or not self.policy.enabled:
             return True
         return principal.can_read(self.store.acl_of(path) or self.policy.label(path))
+
+    def _relabel_in_place(self, path: str, label: str):
+        """Change a file's access label on its existing chunks: no re-chunking, never invisible."""
+        total = next((row[3] for row in self.store.documents() if row[0] == path), 0)
+        prefix = hashlib.sha1(path.encode()).hexdigest()[:20]
+        ids = [f"{prefix}:{i}" for i in range(total)]
+        for i in range(0, len(ids), 2000):
+            part = ids[i : i + 2000]
+            got = self.col.get(ids=part, include=["metadatas"])
+            if got["ids"]:
+                self.col.update(ids=got["ids"], metadatas=[{**m, "acl": label} for m in got["metadatas"]])
+        self.store.set_acl(path, label)
+        self._event("relabelled", path, label)
 
     def relabel(self) -> int:
         """Re-stamp files whose access rules changed. Returns how many were re-written."""

@@ -2,6 +2,7 @@
 import json
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -264,7 +265,9 @@ def test_rule_change_relabels_without_reembedding(kb):
     rules = root.get("/api/admin/rules").json()["rules"]
     rules = [r for r in rules if not r["path"].endswith("/hr")] + [{"path": str(kb["docs"] / "hr"), "groups": ["hr", "eng"]}]
     assert root.put("/api/admin/rules", json={"rules": rules}).status_code == 200
-    kb["app"].state.indexer.relabel()  # the API starts this in the background; run it to completion here
+    for t in threading.enumerate():  # the API re-labels in the background: wait for it
+        if t.name == "rag-relabel":
+            t.join(timeout=30)
     assert embedded == []  # labels changed, vectors came from the cache
     assert "salaries.md" in {d["name"] for d in eli.get("/api/documents").json()["documents"]}
     bad = root.put("/api/admin/rules", json={"rules": [{"path": "/etc", "groups": ["x"]}]})

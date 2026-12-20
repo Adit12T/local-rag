@@ -45,6 +45,12 @@ class Config:
     max_per_file: int = 3
     rerank: str = "auto"                    # auto | on | off
     rerank_model: str = "ms-marco-MiniLM-L-12-v2"
+    rerank_revision: str = ""               # pin a Hugging Face revision for cross-encoder:<model>
+    lab_rerank_models: list[str] = field(default_factory=list)  # extra rerankers to compare in Search Lab
+    fusion: str = "rrf"                     # rrf | convex (min-max normalised scores, weighted by fusion_alpha)
+    fusion_alpha: float = 0.5               # convex: weight of the dense (vector) side, 0-1
+    adaptive_fusion: bool = True            # lean on keywords for codes/identifiers/quotes, on vectors for questions
+    mmr_lambda: float = 0.0                 # 0 = off; e.g. 0.7: trade relevance against near-duplicate chunks
     rerank_min_score: float = 0.01          # abstain below this (reranker installed)
     min_dense_score: float = 0.25           # abstain below this when there is no keyword hit (no reranker)
     ocr: str = "auto"                       # auto | on | off (scanned PDF pages)
@@ -144,7 +150,7 @@ def env_overrides(environ=None) -> dict:
         if raw is None:
             continue
         kind = hints[name]
-        if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups"):
+        if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups", "lab_rerank_models"):
             out[name] = [v.strip() for v in raw.split(",") if v.strip()]
         elif name == "data_dir":
             out[name] = raw
@@ -183,6 +189,10 @@ def load_config(path: str = "config.yaml") -> Config:
     for name in ("rerank", "ocr", "iterate", "agent_mode"):
         if getattr(cfg, name) not in ("auto", "on", "off"):
             raise SystemExit(f"{name} must be auto, on or off")
+    if cfg.fusion not in ("rrf", "convex"):
+        raise SystemExit("fusion must be rrf or convex")
+    cfg.fusion_alpha = max(0.0, min(cfg.fusion_alpha, 1.0))
+    cfg.mmr_lambda = max(0.0, min(cfg.mmr_lambda, 1.0))
     if cfg.router not in ("auto", "llm", "heuristic", "off"):
         raise SystemExit("router must be auto, llm, heuristic or off")
     if cfg.vector_store not in ("chroma", "pgvector"):

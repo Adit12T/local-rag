@@ -36,6 +36,7 @@ pgvector_namespace: default    # separate installs sharing one database
 # ---- Ollama (everything runs on your machine) ----
 ollama_url: http://localhost:11434
 embed_model: nomic-embed-text   # task prefixes for nomic / mxbai / qwen3-embedding are applied automatically
+                                # stronger (Apache 2.0, 1024-dim): qwen3-embedding:0.6b — changing it rebuilds the index
 chat_model: llama3.2            # any chat model you have pulled; qwen3:4b or qwen3:8b turn on agentic RAG (agent_mode: auto)
 num_ctx: 8192                   # context window sent to Ollama, so sources + history are not cut off
 temperature: 0.1
@@ -52,7 +53,14 @@ rrf_k: 60                # reciprocal rank fusion constant
 top_k: 6                 # chunks sent to the model
 max_per_file: 3          # at most this many chunks from a single file
 rerank: auto             # auto = use the reranker if installed | on | off
-rerank_model: ms-marco-MiniLM-L-12-v2
+rerank_model: ms-marco-MiniLM-L-12-v2   # FlashRank model, or cross-encoder:BAAI/bge-reranker-v2-m3
+                                        # (Apache 2.0, stronger, needs requirements-rerank-ce.txt)
+rerank_revision: ""       # pin the Hugging Face revision of a cross-encoder model
+lab_rerank_models: []     # extra rerankers to compare in the Search Lab tab
+fusion: rrf               # rrf (reciprocal rank fusion) | convex (weighted, normalised scores)
+fusion_alpha: 0.5         # convex only: weight of the vector side (0-1)
+adaptive_fusion: true     # per query: codes / identifiers / quotes lean on keywords, questions on vectors
+mmr_lambda: 0.0           # 0 = off; 0.7 = drop near-duplicate chunks in favour of new information
 rerank_min_score: 0.01   # with reranker: answer "not found" if the best score is below this
 min_dense_score: 0.25    # without reranker: "not found" if no keyword hit and similarity below this
 
@@ -112,6 +120,17 @@ debounce_seconds: 1.5    # wait for a file to stop changing before re-indexing
 rescan_minutes: 10       # safety-net full rescan (catches missed events, e.g. network drives)
 watch_polling: false     # true = poll every 2 s instead of OS file events (use if edits are not picked up,
                          # e.g. some network drives or Docker bind mounts)
+
+# ---- Access control (enterprise knowledge base) ----
+# Off: one user, everything readable. On: sign-in required; each folder can be limited to groups.
+# Create the first admin with:  python -m rag users add <name> --admin
+access_control: false
+default_groups: [all]    # who may read files that match no rule ("all" = every signed-in user)
+access_rules: []         # seeds the Admin tab on first start, e.g.
+#  - {path: ~/Documents/notes/hr, groups: [hr]}
+#  - {path: ~/Documents/notes/eng, groups: [eng, leads]}
+session_hours: 12
+session_idle_minutes: 120
 
 # ---- Server ----
 data_dir: ./rag_data

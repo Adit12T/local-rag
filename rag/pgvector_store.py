@@ -92,6 +92,14 @@ class PgVectorCollection:
                 "embedding = excluded.embedding, heading = excluded.heading, mtime = excluded.mtime, "
                 "acl = excluded.acl", rows)
 
+    def update(self, ids, metadatas) -> None:
+        """Only the access label is ever updated in place (see Indexer._relabel_in_place)."""
+        if self.dim is None or not ids:
+            return
+        with self.conn.cursor() as cur:
+            cur.executemany(f"update public.{self._table(self.dim)} set acl = %s where namespace = %s and id = %s",
+                            [(m.get("acl", "all"), self.namespace, i) for i, m in zip(ids, metadatas)])
+
     def delete(self, where: dict) -> None:
         if self.dim is not None:
             self._sql(f"delete from public.{self._table(self.dim)} where namespace = %s and source = %s",

@@ -91,7 +91,7 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if auth.count_users() == 0:
             log.warning("access_control is on but there are no users yet. Create an admin with:\n"
                         "    python -m rag users add <name> --admin")
-    reranker = Reranker(cfg.rerank_model, str(cfg.data_dir / "models"), cfg.rerank)
+    reranker = Reranker(cfg.rerank_model, str(cfg.data_dir / "models"), cfg.rerank, cfg.rerank_revision)
     indexer = Indexer(cfg, llm, reranker, Ocr(cfg.ocr))
     indexer.upload_dir = upload_dir
     indexer.policy = _build_policy(cfg, auth, upload_dir)

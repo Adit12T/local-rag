@@ -58,6 +58,12 @@ class Store:
             row = self.db.execute("SELECT acl FROM files WHERE path=?", (path,)).fetchone()
         return row[0] if row else None
 
+    def set_acl(self, path: str, acl: str):
+        with self.lock, self.db:
+            if self.fts:
+                self.db.execute("UPDATE chunks_fts2 SET acl=? WHERE path=?", (acl, path))
+            self.db.execute("UPDATE files SET acl=? WHERE path=?", (acl, path))
+
     def labels(self) -> list[str]:
         """Every ACL label in use (for the retrieval pre-filter)."""
         with self.lock:
