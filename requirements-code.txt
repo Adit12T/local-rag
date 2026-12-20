@@ -1,0 +1,9 @@
+# Optional: precise code symbols for the Code tab (tree-sitter, MIT; grammars MIT).
+# Without these, a regex extractor still finds definitions.
+tree-sitter>=0.23
+tree-sitter-python>=0.23
+tree-sitter-java>=0.23
+tree-sitter-javascript>=0.23
+tree-sitter-typescript>=0.23
+tree-sitter-go>=0.23
+# tree-sitter-c-sharp, tree-sitter-rust, tree-sitter-kotlin are picked up too when installed.

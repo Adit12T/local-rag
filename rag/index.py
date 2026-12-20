@@ -114,6 +114,7 @@ class Indexer:
         self.reranker = reranker
         self.upload_dir: Path | None = None  # set by the server when uploads are on
         self.policy = AccessPolicy(False)    # replaced by the server when access control is on
+        self.listeners: list = []           # called as listener(action, path) after a file changes
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(cfg.data_dir / "index.sqlite")
         self.lock = threading.RLock()
@@ -480,6 +481,12 @@ class Indexer:
 
     def _event(self, action: str, path: str, detail: str = ""):
         self.events.appendleft({"time": time.time(), "action": action, "path": path, "detail": detail})
+        if action in ("added", "updated", "removed"):
+            for listener in self.listeners:
+                try:
+                    listener(action, path)
+                except Exception as e:  # a listener must never break indexing
+                    log.warning("index listener failed for %s: %s", path, e)
 
     def status(self, principal=None) -> dict:
         docs = self.documents(principal)
