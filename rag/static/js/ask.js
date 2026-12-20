@@ -154,13 +154,15 @@ function addSources(bot, sources, abstain, citations) {
   for (const s of sources) {
     const li = el('li');
     const where = [s.page ? 'p. ' + s.page : '', s.lines ? `lines ${s.lines[0]}–${s.lines[1]}` : ''].filter(Boolean).join(' · ');
-    const b = el('b', '', `[${s.n}] ${s.name}${s.heading && !s.web && !s.page ? ' › ' + s.heading : ''}${where ? ' · ' + where : ''} `);
+    const head = cleanHeading(s.heading);
+    const b = el('b', '', `[${s.n}] ${s.name}${head && !s.web && !s.page ? ' › ' + head : ''}${where ? ' · ' + where : ''} `);
     if (s.web) b.append(el('span', 'tag', 'web'));
     if (s.expanded) b.append(el('span', 'tag', '+' + s.expanded + ' nearby'));
     if (s.refined) b.append(el('span', 'tag', 'trimmed ' + s.refined));
     const pre = el('pre'); highlightInto(pre, s.preview, quotes(s.n));
     li.append(b, ' ', s.web ? s.path : `${s.path} · score ${s.score}`, pre);
     if (!s.web && !abstain) { const o = el('button', '', 'Open'); o.type = 'button'; o.onclick = () => openSource(s.path, quotes(s.n), s.name); li.append(o); }
+    sourceExtras(li, s);
     ul.append(li);
   }
   d.append(ul); bot.append(d);

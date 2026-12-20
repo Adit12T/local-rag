@@ -114,3 +114,4 @@
   #vBody .chunkhead { display:block; color:var(--muted); font-size:12px; margin:10px 0 2px; }
   .citesum { display:block; font-size:12px; margin-top:6px; }
   .citelist li { margin:6px 0; }
+  img.thumb { display:block; max-width:260px; max-height:200px; border:1px solid var(--line); border-radius:8px; margin:6px 0; }

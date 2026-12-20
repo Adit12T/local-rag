@@ -93,6 +93,7 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
                         "    python -m rag users add <name> --admin")
     reranker = Reranker(cfg.rerank_model, str(cfg.data_dir / "models"), cfg.rerank, cfg.rerank_revision)
     indexer = Indexer(cfg, llm, reranker, Ocr(cfg.ocr))
+    media = indexer.media
     indexer.upload_dir = upload_dir
     indexer.policy = _build_policy(cfg, auth, upload_dir)
     chats = ChatStore(cfg.data_dir / "chats.sqlite") if cfg.save_chats else None
@@ -329,6 +330,18 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if path not in set(indexer.store.paths()) or not indexer.can_read(p, path):
             return JSONResponse({"error": "not found"}, status_code=404)  # same answer for "forbidden"
         return {"path": path, "name": Path(path).name, "chunks": indexer.chunks(path, limit=400)}
+
+    @app.get("/api/asset")
+    def asset(request: Request, path: str, id: str):
+        """An image extracted from (or being) an indexed document, for thumbnails. Access-checked."""
+        p = ctx.principal(request)
+        if media is None or not re.fullmatch(r"[0-9a-f]{24}", id) or path not in set(indexer.store.paths()) \
+                or not indexer.can_read(p, path):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        f = media.store.asset(id, path)
+        if f is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(f, headers={"Cache-Control": "private, max-age=3600"})
 
     # ---------------- conversations ----------------
 

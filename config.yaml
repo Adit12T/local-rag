@@ -6,9 +6,9 @@ paths:
   # - ~/Desktop/important.pdf
 
 # File types to index (anything else is ignored).
-extensions: [.txt, .md, .rst, .pdf, .docx, .csv, .json, .yaml, .yml, .xml,
-             .html, .java, .kt, .py, .js, .ts, .tsx, .sql, .properties,
-             .gradle, .sh, .edi, .log]
+extensions: [.txt, .md, .rst, .pdf, .docx, .csv, .tsv, .xlsx, .json, .yaml, .yml, .xml,
+             .html, .htm, .java, .kt, .py, .js, .ts, .tsx, .go, .cs, .rs, .sql, .properties,
+             .gradle, .sh, .edi, .log, .png, .jpg, .jpeg, .webp]
 
 # Folder / file names skipped anywhere in the tree.
 ignore: [.git, .idea, .vscode, node_modules, target, build, dist,
@@ -63,6 +63,14 @@ adaptive_fusion: true     # per query: codes / identifiers / quotes lean on keyw
 mmr_lambda: 0.0           # 0 = off; 0.7 = drop near-duplicate chunks in favour of new information
 rerank_min_score: 0.01   # with reranker: answer "not found" if the best score is below this
 min_dense_score: 0.25    # without reranker: "not found" if no keyword hit and similarity below this
+
+# ---- Tables and images (multimodal) ----
+multimodal: true         # tables in DOCX/XLSX/CSV/HTML/Markdown (+ PDF with requirements-multimodal.txt) become
+                         # row chunks you can search, and SQL tables in the Data tab
+vision_model: ""         # e.g. granite3.2-vision:2b or qwen2.5vl:3b (ollama pull ...): describe images and charts.
+                         # Runs in the background (10-60 s per image on a CPU); descriptions are cached
+max_images_per_file: 20
+min_image_kb: 8          # skip tiny embedded images (icons, bullets)
 
 # ---- Scanned PDFs ----
 ocr: auto                # auto = OCR pages without a text layer if the OCR packages are installed | on | off

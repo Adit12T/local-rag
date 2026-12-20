@@ -107,9 +107,17 @@ def _is_under(path: str, parent: str) -> bool:
 
 
 class Indexer:
-    def __init__(self, cfg: Config, embedder, reranker=None, ocr=None):
+    def __init__(self, cfg: Config, embedder, reranker=None, ocr=None, media="auto"):
         self.cfg = cfg
         self.ocr = ocr
+        if media == "auto":  # every way of opening the index (server, CLI eval) must agree on the chunking
+            media = None
+            if getattr(cfg, "multimodal", False):
+                from .media import Media
+                media = Media(cfg, embedder, cfg.data_dir)
+        self.media = media  # tables + images (rag/media.py), optional
+        if media is not None:
+            media.indexer = self
         self.embedder = embedder  # .embed_documents(list[str]), .embed_query(str), .signature
         self.reranker = reranker
         self.upload_dir: Path | None = None  # set by the server when uploads are on
@@ -126,7 +134,8 @@ class Indexer:
 
         # Vectors and chunks from a different model / prefix / chunker are not comparable: rebuild.
         signature = "|".join([INDEX_VERSION, embedder.signature, str(cfg.chunk_chars), str(cfg.chunk_overlap),
-                              str(cfg.code_chunk_chars), f"ocr={bool(ocr and ocr.enabled)}"])
+                              str(cfg.code_chunk_chars), f"ocr={bool(ocr and ocr.enabled)}",
+                              media.signature() if media is not None else "media=0"])
         previous = self.store.meta("signature")
         self.col = self._open_vectors(cfg, rebuild=previous != signature)
         if previous != signature:
@@ -218,8 +227,13 @@ class Indexer:
                     return "unchanged"
                 root = self._root_of(key)
                 where = root.name if root.is_file() else f"{root.name}/{real.relative_to(root).as_posix()}"
-                chunks = build_chunks(real, self.cfg.chunk_chars, self.cfg.chunk_overlap, self.cfg.code_chunk_chars,
-                                      self.ocr)
+                if self.media is not None and self.media.replaces_text(real):
+                    chunks = self.media.sections(real)  # spreadsheets, CSV, images: tables/figures only
+                else:
+                    chunks = build_chunks(real, self.cfg.chunk_chars, self.cfg.chunk_overlap, self.cfg.code_chunk_chars,
+                                          self.ocr)
+                    if self.media is not None:
+                        chunks += self.media.sections(real)
                 # A one-line "where am I" header is embedded with each chunk so it keeps its context.
                 vectors = self._embed_documents(
                     [f"File: {where}{SEP + h if h else ''}\n\n{t}" for h, t in chunks]) if chunks else []
@@ -262,6 +276,8 @@ class Indexer:
                 if _is_under(known, key):
                     self.col.delete(where={"source": known})
                     self.store.delete_file(known)
+                    if self.media is not None:
+                        self.media.store.forget(known)
                     self._event("removed", known)
                     log.info("removed %s", known)
                     removed += 1
@@ -507,5 +523,6 @@ class Indexer:
             "mode": self.cfg.retrieval_mode if self.store.fts else "dense",
             "reranker": bool(self.reranker and self.reranker.enabled),
             "ocr": bool(self.ocr and self.ocr.enabled),
+            "media": self.media.status() if self.media is not None else None,
             "events": events[:15],
         }

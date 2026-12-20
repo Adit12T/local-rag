@@ -54,6 +54,10 @@ class Config:
     rerank_min_score: float = 0.01          # abstain below this (reranker installed)
     min_dense_score: float = 0.25           # abstain below this when there is no keyword hit (no reranker)
     ocr: str = "auto"                       # auto | on | off (scanned PDF pages)
+    multimodal: bool = True                 # tables (DOCX, XLSX, CSV, HTML, Markdown, PDF) as row chunks + SQL
+    vision_model: str = ""                  # e.g. granite3.2-vision:2b: describe images (background, cached)
+    max_images_per_file: int = 20
+    min_image_kb: float = 8                 # smaller embedded images (icons, bullets) are skipped
 
     # Corrective RAG
     corrective: bool = True                 # grade retrieval; retry weak (ambiguous) results

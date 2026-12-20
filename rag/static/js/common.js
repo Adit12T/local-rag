@@ -224,3 +224,41 @@ function renderCitations(box, cit, sources) {
   }
   d.append(ul); box.append(d);
 }
+
+// ---------- tables and images in sources ----------
+const ASSET = /\[asset ([0-9a-f]{24})\]/;
+function cleanHeading(h) { return (h || '').replace(ASSET, '').trim(); }
+async function thumb(path, id) {
+  const img = el('img'); img.alt = 'image from the document'; img.className = 'thumb';
+  try {
+    const res = await api(`/api/asset?path=${encodeURIComponent(path)}&id=${id}`);
+    if (res.ok) img.src = URL.createObjectURL(await res.blob());
+  } catch {}
+  return img;
+}
+// Turn a table chunk ("| a | b |" markdown, or "col=val | col=val" rows) into an HTML table; null if not a table.
+function tableFromText(text) {
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const md = lines.filter(l => l.startsWith('|') && l.endsWith('|'));
+  if (md.length >= 2) {
+    const cells = l => l.slice(1, -1).split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+    const head = cells(md[0]), body = md.slice(1).filter(l => !/^\|[\s:|-]+\|$/.test(l)).map(cells);
+    return table(head, body.slice(0, 50));
+  }
+  const kv = lines.filter(l => /^[^=|]{1,60}=/.test(l));
+  if (kv.length >= 1) {
+    const rows = kv.map(l => Object.fromEntries(l.split(' | ').map(p => { const i = p.indexOf('='); return [p.slice(0, i), p.slice(i + 1)]; })));
+    const cols = [...new Set(rows.flatMap(r => Object.keys(r)))].slice(0, 12);
+    return table(cols, rows.slice(0, 50).map(r => cols.map(c => r[c] ?? '')));
+  }
+  return null;
+}
+async function sourceExtras(li, s) {
+  const m = ASSET.exec(s.heading || '');
+  if (m && !s.web) {
+    li.append(await thumb(s.path, m[1]));
+    if (/AI-generated description/.test(s.preview)) li.append(el('span', 'tag', 'AI-generated description'));
+  } else if (/^table \d+/.test(s.heading || '')) {
+    const t = tableFromText(s.preview); if (t) li.append(t);
+  }
+}

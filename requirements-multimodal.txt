@@ -1,0 +1,3 @@
+# Optional: tables inside PDFs (pdfplumber, MIT). Images need no package: set vision_model in config.yaml
+# and pull a vision model, e.g.  ollama pull granite3.2-vision:2b  (Apache 2.0).
+pdfplumber>=0.11

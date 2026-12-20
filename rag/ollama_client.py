@@ -128,6 +128,14 @@ class Ollama:
         text = self._post("/api/chat", payload).json().get("message", {}).get("content", "")
         return not guardian_risk(text)
 
+    def describe_image(self, model: str, data: bytes, prompt: str) -> str:
+        """Caption an image with a local vision model (e.g. granite3.2-vision:2b, qwen2.5vl:3b)."""
+        import base64
+        payload = {"model": model, "stream": False, "think": False,
+                   "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(data).decode()]}],
+                   "options": {"temperature": 0, "num_ctx": self.options["num_ctx"]}}
+        return self._post("/api/chat", payload).json().get("message", {}).get("content", "")[:2000]
+
     def guardian_harm(self, model: str, text: str, risk: str = "harm") -> bool:
         """True if Granite Guardian finds `risk` (harm, jailbreak, social_bias, profanity, violence,
         sexual_content, unethical_behavior) in a user message."""
