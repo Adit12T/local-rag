@@ -386,6 +386,25 @@ def test_verification_detects_wrong_citations_and_minicheck_backend(env):
     assert unsupported["unsupported"] == 1
 
 
+def test_answer_of_only_citation_markers_is_asked_again(env):
+    llm = env["llm"]
+    llm.answer = lambda msgs: ("The orders topic keeps messages for seven days [1]."
+                               if "only citation numbers" in msgs[-1]["content"] else "[1]")
+    events, result = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+    revision = [e for e in events if e["type"] == "revision"]
+    assert revision and revision[0]["text"].startswith("The orders topic keeps messages")
+    assert result["answer"].startswith("The orders topic") and result["revised"] is True
+
+
+def test_normal_answer_is_not_asked_again(env):
+    llm = env["llm"]
+    llm.answer = "The orders topic keeps messages for seven days [1]."
+    before = len(llm.prompts)
+    events, _ = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+    assert not [e for e in events if e["type"] == "revision"]
+    assert not any("only citation numbers" in m[-1]["content"] for m in llm.prompts[before:])
+
+
 def test_guardian_backend_through_the_pipeline(env):
     """The pipeline wraps the model client; the guardian call must get through that wrapper."""
     env["cfg"].verify = "guardian"

@@ -102,6 +102,13 @@ RECHECK_PROMPT = (
     "it; drop the rest. If the sources do not answer the question, say so."
 )
 
+CITES_ONLY_PROMPT = (
+    "Your previous reply contained only citation numbers. Answer the question in one or two full "
+    "sentences using the sources, and put the [n] citation after each fact."
+)
+# An answer made only of citation markers, e.g. "[1]" or "[1][2].": small models sometimes reply this way.
+_CITES_ONLY = re.compile(r"^[\s\[\]\d,.;:]*$")
+
 REVISE_PROMPT = (
     "Your previous answer contained statements the sources do not support:\n{problems}\n\n"
     "Rewrite the answer using only what the sources state, with [n] citations. Drop anything "
@@ -588,6 +595,11 @@ class Pipeline:
         for piece in llm.chat_stream(self._messages(question, history, hits)):
             answer += piece
             yield {"type": "token", "text": piece}
+        if answer.strip() and _CITES_ONLY.match(answer):
+            retry = "".join(llm.chat_stream(self._messages(question, history, hits, CITES_ONLY_PROMPT)))
+            if retry.strip() and not _CITES_ONLY.match(retry):
+                answer, revised = retry, True
+                yield {"type": "revision", "text": answer}
         if not self.verifier:
             return answer, verification, revised, hits, sources
         yield {"type": "step", "stage": "verify", "backend": self.verifier.backend}
