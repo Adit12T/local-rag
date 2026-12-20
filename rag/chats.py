@@ -29,11 +29,13 @@ class ChatStore:
                             (cid, title.strip()[:80] or "Chat", now, now, owner, mode))
         return cid
 
-    def exists(self, cid: str, owner: str | None = None) -> bool:
-        """True if the conversation exists (and, when owner is given, belongs to that user)."""
+    def exists(self, cid: str, owner: str | None = None, mode: str | None = None) -> bool:
+        """True if the conversation exists (and, when given, belongs to that user and mode)."""
         sql, args = "SELECT 1 FROM conversations WHERE id=?", [cid]
         if owner is not None:
             sql, args = sql + " AND owner=?", args + [owner]
+        if mode is not None:
+            sql, args = sql + " AND mode=?", args + [mode]
         with self.lock:
             return self.db.execute(sql, args).fetchone() is not None
 

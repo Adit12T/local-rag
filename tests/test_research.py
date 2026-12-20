@@ -62,6 +62,9 @@ def test_verify_section_flags_and_cleans():
     text, check = Researcher.verify_section("Deploys happen every Thursday [C1].\nThe moon is cheese [C1, C9].", cards)
     assert check == {"checked": 2, "unsupported": 1, "bad_ids": 1}
     assert text.startswith("Deploys happen every Thursday [C1].") and "⚠️" in text.split("\n")[1]
+    # citation after the full stop stays with its sentence
+    text, check = Researcher.verify_section("Deploys happen every Thursday. [C1] Next one.", cards)
+    assert check == {"checked": 1, "unsupported": 0, "bad_ids": 0} and "Thursday. [C1]" in text
 
 
 def test_budget_counts_live_model_calls():
@@ -161,3 +164,27 @@ def test_jobs_belong_to_their_owner_and_use_their_access(kb):
 def test_web_needs_web_search_enabled(env):
     c = make_client(env["cfg"], ResearchLLM(PLAN))
     assert c.post("/api/research", json={"question": "anything", "web": True}).status_code == 400
+
+
+def test_quote_fallback_uses_query_when_model_cards_are_invalid(env):
+    class BadCards(ResearchLLM):
+        def chat_json(self, messages, schema):
+            if set(schema.get("properties", {})) == {"cards"}:
+                return {"cards": [{"claim": "made up", "quote": "not in the passage"}]}
+            return super().chat_json(messages, schema)
+    llm = BadCards({"title": "T", "sections": [{"title": "Background", "queries": ["production deploys Thursday"]}]})
+    llm.answer = section_writer
+    c = make_client(env["cfg"], llm)
+    jid = c.post("/api/research", json={"question": "When do deploys happen?", "auto_approve": True}).json()["id"]
+    j = wait_status(c, jid, {"done", "failed"})
+    assert j["cards"] >= 1 and "Thursday" in j["report"]
+
+
+def test_uncited_section_falls_back_to_the_evidence(env):
+    llm = ResearchLLM({"title": "T", "sections": [{"title": "Deploys", "queries": ["production deploys Thursday"]}]})
+    llm.answer = lambda messages: "I could not find that in the indexed files."
+    c = make_client(env["cfg"], llm)
+    jid = c.post("/api/research", json={"question": "When do deploys happen?", "auto_approve": True}).json()["id"]
+    j = wait_status(c, jid, {"done", "failed"})
+    body = j["report"].split("## Deploys", 1)[1]
+    assert "Thursday" in body and re.search(r"\[\d\]", body) and "could not find" not in body

@@ -107,7 +107,7 @@ registerMode('research', {
         for (const [label, path, method] of [['Cancel', 'cancel', 'POST'], ['Resume', 'resume', 'POST'], ['Delete', '', 'DELETE']]) {
           const b = el('button', '', label); b.type = 'button';
           b.onclick = async () => { try { await apiJson(`/api/research/${jid}${path ? '/' + path : ''}`, {method}); if (!path) { view.hidden = true; current = null; } loadList(); if (path) poll(); } catch (e) { alert(e.message); } };
-          acts.append(b);
+          acts.append(b); (view.btns = view.btns || {})[label] = b;
         }
         view.append(acts);
         if (j.status === 'awaiting_approval' && j.plan) view.append(planEditor(j.plan, jid));
@@ -116,6 +116,8 @@ registerMode('research', {
         view.report = el('div'); view.append(view.report);
       }
       view.statusEl.textContent = j.status.replace('_', ' ');
+      view.btns.Cancel.hidden = !['planning', 'awaiting_approval', 'running'].includes(j.status);
+      view.btns.Resume.hidden = !['interrupted', 'cancelled', 'failed'].includes(j.status) || d.running;
       const u = j.used || {}, lim = Object.assign({searches: 24, seconds: 900, llm_calls: 60}, (j.options || {}).budget || {});
       view.meter.textContent = `searches ${u.searches || 0}/${lim.searches} · model calls ${u.llm_calls || 0}/${lim.llm_calls} · ${Math.round((u.seconds || 0) / 60)}/${Math.round(lim.seconds / 60)} min · ${j.cards} evidence cards`;
       for (const ev of d.events) {

@@ -18,6 +18,7 @@ MAX_SENTENCES = 25
 SOURCE_CHARS = 1500
 _CITE = re.compile(r"\[(\d{1,2})\]")
 _BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[\"'(\[A-Z0-9*_-])|\n+")
+_LEAD_CITE = re.compile(r"^\[\d+(?:\s*,\s*\d+)*\][ \t]*")
 
 JUDGE_PROMPT = (
     "You check an answer against numbered sources. For each numbered sentence, decide whether the "
@@ -64,7 +65,13 @@ def _split_keep(text: str) -> list[str]:
         last = m.end()
     if last < len(text):
         pieces.append(text[last:])
-    return pieces
+    # "... Thursday. [1] Next sentence": the citation belongs to the sentence before it
+    for i in range(1, len(pieces)):
+        m = _LEAD_CITE.match(pieces[i])
+        if m and not pieces[i - 1].endswith("\n"):
+            pieces[i - 1] += m.group(0)
+            pieces[i] = pieces[i][m.end():]
+    return [p for p in pieces if p]
 
 
 def cited(sentence: str, n_sources: int) -> list[int]:

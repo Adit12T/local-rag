@@ -67,3 +67,10 @@ def test_source_viewer_respects_access(kb):
     assert eli.get("/api/source", params={"path": "/etc/passwd"}).status_code == 404
     doc = hana.get("/api/source", params={"path": hr}).json()
     assert "salary band" in doc["chunks"][0]["text"]
+
+
+def test_citation_after_full_stop_stays_with_its_sentence():
+    from rag.verify import segments
+    a = "Deploys happen every Thursday at ten. [1] Rollbacks use the previous image every time. [2]"
+    segs = [s["t"] for s in segments(a)]
+    assert "".join(segs) == a and segs[0].strip().endswith("[1]") and segs[1].strip().endswith("[2]")

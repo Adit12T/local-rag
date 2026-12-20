@@ -366,13 +366,13 @@ def install(app: FastAPI, ctx: AppContext):
 
         def stream():
             t0, cid = time.time(), req.conversation_id
-            past = chats.messages(cid) if chats and cid and chats.exists(cid, owner) else req.history
+            past = chats.messages(cid) if chats and cid and chats.exists(cid, owner, "code") else req.history
             history = [{"role": m["role"], "content": str(m.get("content", ""))[:2000]} for m in past[-12:]
                        if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
             steps, result = [], None
             try:
                 if chats:
-                    if not (cid and chats.exists(cid, owner)):
+                    if not (cid and chats.exists(cid, owner, "code")):
                         cid = chats.create(req.question, owner or "system", "code")
                     yield json.dumps({"type": "conversation", "id": cid}) + "\n"
                 for ev in run(ctx, code, root, p, req.question, history, agent_ok):

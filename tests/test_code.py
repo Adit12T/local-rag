@@ -240,3 +240,13 @@ def test_code_access_rules(repo):
     assert "keys.py" not in c.get("/api/code/map", params={"repo": root}).json()["map"]
     body = c.post("/api/code/chat", json={"question": "How are keys rotated? rotate_keys", "repo": root}).text
     assert "hidden" not in body and "keys.py" not in body
+
+
+def test_chats_stay_in_their_own_mode(tmp_path):
+    from rag.chats import ChatStore
+    c = ChatStore(tmp_path / "c.sqlite")
+    code = c.create("where is retry", "eli", "code")
+    ask = c.create("deploys", "eli", "ask")
+    assert [x["id"] for x in c.recent(owner="eli", mode="ask")] == [ask]
+    assert c.exists(code, "eli", "code") and not c.exists(code, "eli", "ask")  # an Ask chat can't continue a Code chat
+    assert not c.exists(ask, "hana")

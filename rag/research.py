@@ -237,7 +237,7 @@ class Researcher:
                 log.warning("web search failed: %s", e)
         return hits
 
-    def _cards(self, hit: dict, section: str, llm, budget: Budget, next_id) -> list[dict]:
+    def _cards(self, hit: dict, section: str, llm, budget: Budget, next_id, focus: tuple = ()) -> list[dict]:
         text = hit.get("text", "")[:2500]
         raw = []
         if not self.small and budget.left("llm_calls") > 2:
@@ -255,9 +255,10 @@ class Researcher:
             quote = str(c.get("quote", "")).strip()
             if len(_norm(quote)) >= 12 and _norm(quote) in _norm(text):  # the quote must really be in the passage
                 cards.append({"claim": str(c.get("claim", "")).strip()[:300] or quote[:300], "quote": quote[:500]})
-        if not cards:  # fallback: the passage sentence that best matches the section
-            quote, score = best_quote(section, text)
-            if quote and score >= 0.2:
+        if not cards:  # fallback: the passage sentence that best matches the query, section or question
+            quote, score = max((best_quote(f, text) for f in (section, *focus) if f), key=lambda x: x[1],
+                               default=("", 0.0))
+            if quote and score >= 0.15 and len(_norm(quote)) >= 12:
                 cards.append({"claim": quote[:300], "quote": quote[:500]})
         out = []
         for c in cards:
@@ -296,7 +297,8 @@ class Researcher:
 
         lines = []
         for line in text.split("\n"):
-            parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\[*])", line)
+            # split before a capital or list marker, never before "[": "Sentence. [C1]" keeps its citation
+            parts = re.split(r"(?<=[.!?])\s+(?=[A-Z*])", line)
             fixed = []
             for sent in parts:
                 refs = [r.strip() for m in _CARD_REF.findall(sent) for r in m.split(",")]
@@ -353,7 +355,8 @@ class Researcher:
                     for h in new[: max(0, budget.left("passages"))]:
                         seen.add(h["id"])
                         budget.spend("passages")
-                        made = self._cards(h, sec["title"], llm, budget, next_id)
+                        made = self._cards(h, sec["title"], llm, budget, next_id,
+                                           (q, f"{sec['title']} {sec.get('goal', '')}", job["question"]))
                         sec_cards += made
                         if made:
                             self.store.emit(jid, {"type": "cards", "section": i, "cards": made})
@@ -365,6 +368,10 @@ class Researcher:
                     self.store.emit(jid, {"type": "step", "stage": "budget", "limit": stopped})
                 text = self._write_section(sec, sec_cards, llm, budget)
                 text, check = self.verify_section(text, {c["id"]: c for c in sec_cards})
+                if sec_cards and check["checked"] == check["unsupported"]:
+                    # nothing in the written text is backed by a card: show the evidence itself instead
+                    text, check = self.verify_section(
+                        "\n".join(f"- {c['claim']} [{c['id']}]" for c in sec_cards), {c["id"]: c for c in sec_cards})
                 done_sections[sec["title"]] = {"text": text, "check": check, "cards": [c["id"] for c in sec_cards]}
                 budget.sync()
                 self.store.update(jid, cards=cards, sections=done_sections, used=budget.used)

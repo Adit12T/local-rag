@@ -225,7 +225,7 @@ function showVerification(text, bot, v) {
 
 async function loadChats() {
   try {
-    const list = await (await api('/api/conversations')).json();
+    const list = await (await api('/api/conversations?mode=ask')).json();
     const sel = $('chats'); sel.textContent = '';
     sel.append(new Option('Saved chats', ''));
     for (const c of list) sel.append(new Option(c.title, c.id));

@@ -146,13 +146,13 @@ def install(app: FastAPI, ctx: AppContext):
         def stream():
             t0, cid, result, sqls = time.time(), body.conversation_id, None, []
             history = body.history
-            if chats and cid and chats.exists(cid, owner):
+            if chats and cid and chats.exists(cid, owner, "data"):
                 history = chats.messages(cid)
             history = [{"role": m["role"], "content": str(m.get("content", ""))[:1000]} for m in history[-8:]
                         if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
             try:
                 if chats:
-                    if not (cid and chats.exists(cid, owner)):
+                    if not (cid and chats.exists(cid, owner, "data")):
                         cid = chats.create(body.question, owner or "system", "data")
                     yield json.dumps({"type": "conversation", "id": cid}) + "\n"
                 for ev in ask(s, llm, body.question, history, examples, cfg.sql_retries, cfg.sql_row_limit):

@@ -387,7 +387,7 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         def stream():
             t0 = time.time()
             cid, past = req.conversation_id, req.history
-            if chats and cid and chats.exists(cid, owner):
+            if chats and cid and chats.exists(cid, owner, req.mode):
                 past = chats.messages(cid)  # the saved conversation is the source of truth
             history = [{"role": m["role"], "content": str(m.get("content", ""))[:2000]}
                        for m in past[-cfg.history_turns * 2:]
@@ -395,7 +395,7 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
             steps, verification = [], None
             try:
                 if chats:
-                    if not (cid and chats.exists(cid, owner)):
+                    if not (cid and chats.exists(cid, owner, req.mode)):
                         cid = chats.create(req.question, owner or "system", req.mode)
                     yield json.dumps({"type": "conversation", "id": cid}) + "\n"
                 result = None
