@@ -283,3 +283,16 @@ def test_server_token_acts_as_system_admin(kb):
     c = TestClient(kb["app"], base_url="http://localhost")
     assert c.get("/api/documents", headers={"Authorization": "Bearer s3cret-token-value"}).status_code == 200
     assert c.get("/api/documents", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_user_who_may_read_nothing_sees_nothing(kb):
+    """Regression: an empty allowed-label list must mean 'nothing', never 'no filter'."""
+    kb["app"].state.ctx.policy.default_groups = ["staff"]  # public.md is now staff-only
+    kb["app"].state.indexer.relabel()
+    kb["auth"].add_user("guest", PW, [])
+    g = client_for(kb, "guest")
+    assert g.get("/api/documents").json()["documents"] == []
+    assert g.get("/api/search", params={"q": "deploys thursday"}).json()["hits"] == []
+    text, events = chat_text(g, "When do deploys happen?")
+    sources = [s for e in events if e["type"] == "sources" for s in e["sources"]]
+    assert sources == [] and "Thursday" not in text and not kb["llm"].prompts

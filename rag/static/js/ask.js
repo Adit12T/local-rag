@@ -146,17 +146,21 @@ document.addEventListener('drop', e => {
 });
 loadDocs();
 
-function addSources(bot, sources, abstain) {
+function addSources(bot, sources, abstain, citations) {
   if (!sources || !sources.length) return;
   const d = el('details'); d.append(el('summary', '', (abstain ? 'Closest matches' : 'Sources') + ` (${sources.length})`));
   const ul = el('ul');
+  const quotes = n => ((citations && citations.items) || []).filter(x => x.n === n && x.quote).map(x => x.quote);
   for (const s of sources) {
     const li = el('li');
-    const b = el('b', '', `[${s.n}] ${s.name}${s.heading && !s.web ? ' › ' + s.heading : ''} `);
+    const where = [s.page ? 'p. ' + s.page : '', s.lines ? `lines ${s.lines[0]}–${s.lines[1]}` : ''].filter(Boolean).join(' · ');
+    const b = el('b', '', `[${s.n}] ${s.name}${s.heading && !s.web && !s.page ? ' › ' + s.heading : ''}${where ? ' · ' + where : ''} `);
     if (s.web) b.append(el('span', 'tag', 'web'));
     if (s.expanded) b.append(el('span', 'tag', '+' + s.expanded + ' nearby'));
     if (s.refined) b.append(el('span', 'tag', 'trimmed ' + s.refined));
-    li.append(b, ' ', s.web ? s.path : `${s.path} · score ${s.score}`, el('pre', '', s.preview));
+    const pre = el('pre'); highlightInto(pre, s.preview, quotes(s.n));
+    li.append(b, ' ', s.web ? s.path : `${s.path} · score ${s.score}`, pre);
+    if (!s.web && !abstain) { const o = el('button', '', 'Open'); o.type = 'button'; o.onclick = () => openSource(s.path, quotes(s.n), s.name); li.append(o); }
     ul.append(li);
   }
   d.append(ul); bot.append(d);
@@ -241,8 +245,9 @@ $('chats').onchange = async () => {
     const span = el('span', '', m.content); box.append(span);
     if (m.role !== 'user') {
       for (const st of m.steps || []) addStep(box, st);
-      addSources(box, m.sources, m.abstain);
+      addSources(box, m.sources, m.abstain, m.citations);
       if (m.verification) showVerification(span, box, m.verification);
+      if (m.citations) renderCitations(box, m.citations, m.sources);
       if (m.trace_id) addFeedback(box, m.trace_id);
     }
     chat.append(box);
@@ -272,7 +277,7 @@ async function ask(question, webQuery) {
   chat.append(el('div', 'msg user', webQuery ? `${question}\n(search the web for: ${webQuery})` : question));
   const bot = el('div', 'msg bot'), text = el('span', '', '…'); bot.append(text); chat.append(bot);
   bot.scrollIntoView({block: 'end'});
-  let answer = '', sources = [], abstain = false, offer = null, verification = null, traceId = null;
+  let answer = '', sources = [], abstain = false, offer = null, verification = null, traceId = null, citations = null;
   const filters = selected.size ? {roots: [], exts: [], files: [...selected]}
     : {roots: $('fRoot').value ? [$('fRoot').value] : [], exts: $('fExt').value ? [$('fExt').value] : []};
   try {
@@ -305,12 +310,14 @@ async function ask(question, webQuery) {
         else if (m.type === 'verification') { verification = m; showVerification(text, bot, m); }
         else if (m.type === 'web_offer') offer = m.query;
         else if (m.type === 'done') traceId = m.trace_id;
+        else if (m.type === 'citations') citations = m;
         else if (m.type === 'error') { text.className = 'err'; text.textContent = m.text; }
       }
       bot.scrollIntoView({block: 'end'});
     }
   } catch (err) { text.className = 'err'; text.textContent = String(err); }
-  addSources(bot, sources, abstain);
+  addSources(bot, sources, abstain, citations);
+  if (citations) renderCitations(bot, citations, sources);
   if (traceId && answer) addFeedback(bot, traceId);
   if (offer) {
     const btn = el('button', 'webbtn', `Search the web for: "${offer}"`);

@@ -170,3 +170,57 @@ function addFeedback(box, traceId) {
   up.onclick = () => send(1); down.onclick = () => send(-1);
   row.append(up, down, note); box.append(row);
 }
+
+// ---------- citations + source viewer ----------
+// Append `text` to `parent`, wrapping every occurrence of any quote in <mark>. DOM nodes only.
+function highlightInto(parent, text, quotes) {
+  const qs = quotes.filter(q => q && q.length > 3);
+  let i = 0;
+  while (i < text.length) {
+    let best = -1, len = 0;
+    for (const q of qs) { const k = text.indexOf(q, i); if (k >= 0 && (best < 0 || k < best)) { best = k; len = q.length; } }
+    if (best < 0) { parent.append(text.slice(i)); break; }
+    if (best > i) parent.append(text.slice(i, best));
+    parent.append(el('mark', '', text.slice(best, best + len)));
+    i = best + len;
+  }
+}
+async function openSource(path, quotes = [], title = '') {
+  $('viewer').hidden = false; $('vTitle').textContent = title || path.split('/').pop(); $('vInfo').textContent = ' loading…';
+  const body = $('vBody'); body.textContent = '';
+  try {
+    const d = await apiJson('/api/source?path=' + encodeURIComponent(path));
+    $('vInfo').textContent = ` · ${d.chunks.length} part${d.chunks.length === 1 ? '' : 's'}` + (quotes.length ? ' · cited passages highlighted' : '');
+    for (const c of d.chunks) {
+      if (c.heading) body.append(el('span', 'chunkhead', c.heading));
+      const block = el('div'); highlightInto(block, c.text, quotes); body.append(block);
+    }
+    const first = body.querySelector('mark'); if (first) first.scrollIntoView({block: 'center'});
+  } catch (e) { $('vInfo').textContent = ' ' + e.message; }
+}
+$('vClose').onclick = () => { $('viewer').hidden = true; };
+$('viewer').onclick = e => { if (e.target === $('viewer')) $('viewer').hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('viewer').hidden = true; });
+
+function renderCitations(box, cit, sources) {
+  if (!cit || !cit.items) return;
+  const ok = cit.items.filter(x => x.status === 'verified').length;
+  const sum = el('span', 'citesum ' + (cit.items.length && ok === cit.items.length ? 'ok' : ok ? 'warn' : 'bad'));
+  sum.textContent = cit.items.length
+    ? `Citations: ${ok} of ${cit.items.length} verified by an exact quote` + (cit.uncited ? ` · ${cit.uncited} sentence${cit.uncited > 1 ? 's' : ''} without a citation` : '')
+    : `${cit.uncited} sentence${cit.uncited > 1 ? 's' : ''} without a citation`;
+  box.append(sum);
+  if (!cit.items.length) return;
+  const d = el('details'); d.append(el('summary', '', 'Quotes behind each citation'));
+  const ul = el('ul', 'citelist');
+  for (const x of cit.items) {
+    const li = el('li'), where = [x.name, x.page ? 'p. ' + x.page : '', x.lines ? `lines ${x.lines[0]}–${x.lines[1]}` : ''].filter(Boolean).join(' · ');
+    li.append(el('b', '', `[${x.n}] `), el('span', 'pill ' + (x.status === 'verified' ? 'ok' : x.status === 'weak' ? 'warn' : 'bad'), x.status), ' ', where || '');
+    if (x.quote) {
+      const q = el('div', 'quote', '“' + x.quote + '”'); li.append(q);
+      if (x.path) { const b = el('button', '', 'Open'); b.type = 'button'; b.onclick = () => openSource(x.path, [x.quote], x.name); li.append(b); }
+    }
+    ul.append(li);
+  }
+  d.append(ul); box.append(d);
+}

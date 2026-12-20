@@ -43,6 +43,7 @@ TUNABLE = {
 PLAIN = {"corrective": False, "router": "off", "iterate": "off", "verify": "off", "agent_mode": "off",
          "self_correct": False, "expand_neighbors": 0, "refine_strips": False, "hyde": False}
 HEADLINE = ["hit@1", "hit@5", "mrr", "ndcg@10", "recall@10", "accuracy", "faithfulness", "citation_valid",
+            "citation_recall", "citation_precision",
             "abstain_recall", "abstain_precision", "judge_correct", "llm_calls", "latency_ms"]
 LOWER_IS_BETTER = {"llm_calls", "latency_ms"}
 
@@ -366,6 +367,8 @@ class Runner:
             "correct": (not result["abstain"] and all(m in result["answer"].lower() for m in must)) if must else None,
             "faithfulness": (1 - v["unsupported"] / v["checked"]) if v.get("checked") else None,
             "citation_valid": citation_validity(result["answer"], len(result["sources"])) if not result["abstain"] else None,
+            "citation_recall": (result.get("citations") or {}).get("recall"),
+            "citation_precision": (result.get("citations") or {}).get("precision"),
             "llm_calls": result["llm_calls"], "latency_ms": result["total_ms"], "retrieved": paths[:10],
             "sources_n": len(paths),
         })

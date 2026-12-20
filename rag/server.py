@@ -322,6 +322,14 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         ctx.audit(request, "delete", str(real))
         return {"deleted": str(real)}
 
+    @app.get("/api/source")
+    def source(request: Request, path: str):
+        """A whole indexed document as its chunks, for the source viewer (quote highlighting)."""
+        p = ctx.principal(request)
+        if path not in set(indexer.store.paths()) or not indexer.can_read(p, path):
+            return JSONResponse({"error": "not found"}, status_code=404)  # same answer for "forbidden"
+        return {"path": path, "name": Path(path).name, "chunks": indexer.chunks(path, limit=400)}
+
     # ---------------- conversations ----------------
 
     @app.get("/api/conversations")
@@ -409,7 +417,9 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
                                "citation_errors": v.get("citation_errors"), "revised": result["revised"],
                                "web": bool(req.web_query), "hits": result["hits"],
                                "answer": result.get("answer_logged", result["answer"]),
-                               **{k: result[k] for k in ("guard", "handoff", "citations") if k in result}})
+                               "citations": {k: (result.get("citations") or {}).get(k)
+                                             for k in ("recall", "precision", "uncited")},
+                               **{k: result[k] for k in ("guard", "handoff") if k in result}})
                 if cfg.access_control:
                     ctx.audit(request, "chat", ",".join(sorted({s.get("path", "") for s in result["sources"]}))[:500],
                               "ok", {"conversation": cid, "abstain": result["abstain"]})

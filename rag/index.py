@@ -369,6 +369,14 @@ class Indexer:
                 n += self.index_file(Path(path), force=True) in ("relabelled", "updated")
         return n
 
+    def chunks(self, path: str, limit: int = 400) -> list[dict]:
+        """All chunks of one file in order (for the source viewer)."""
+        total = next((row[3] for row in self.store.documents() if row[0] == path), 0)
+        prefix = hashlib.sha1(path.encode()).hexdigest()[:20]
+        res = self.col.get(ids=[f"{prefix}:{i}" for i in range(min(total, limit))], include=["documents", "metadatas"])
+        rows = sorted(zip(res["documents"], res["metadatas"]), key=lambda r: r[1]["chunk"])
+        return [{"chunk": m["chunk"], "heading": m.get("heading", ""), "text": doc} for doc, m in rows]
+
     def overview(self, path: str, n: int) -> list[dict]:
         """Up to n chunks spread evenly over one file (always its start and end), in order.
         Used for "summarize this document", where a search for the question words finds nothing useful."""

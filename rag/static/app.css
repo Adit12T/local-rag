@@ -106,3 +106,11 @@
   svg.chart .axis { stroke:var(--line); }
   svg.chart .series { fill:none; stroke:var(--accent); stroke-width:2; }
   svg.chart rect.bar { fill:var(--accent); }
+
+  #viewer { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:15; display:flex; align-items:center; justify-content:center; }
+  #viewer[hidden] { display:none; }
+  #viewer .vwrap { width:min(900px, 94vw); max-height:88dvh; display:flex; flex-direction:column; }
+  #vBody { overflow:auto; white-space:pre-wrap; font-size:14px; margin-top:8px; }
+  #vBody .chunkhead { display:block; color:var(--muted); font-size:12px; margin:10px 0 2px; }
+  .citesum { display:block; font-size:12px; margin-top:6px; }
+  .citelist li { margin:6px 0; }
