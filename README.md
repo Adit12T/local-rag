@@ -8,6 +8,23 @@ By default everything runs on your machine (Ollama + Chroma + SQLite), and the i
 when files change. Set `provider: openai` to use a hosted OpenAI-compatible API instead
 (see [Hosted models](#hosted-models)).
 
+## Modes
+
+One app, one index, one sign-in. Each mode is a tab; a mode is hidden when its optional packages are not installed or the user may not use it.
+
+| Tab | What it does | Who can use it |
+|---|---|---|
+| **Ask** | Document Q&A with citations. Every `[n]` is checked against its source: the exact supporting quote is found and marked *verified*, *weak*, *unsupported* or *invalid*, with page and line numbers. Uploads and scoped chat. | Everyone |
+| **Support** | Support chatbot with guardrails: input rails (prompt injection, PII, secrets, off-topic), retrieved-text injection check, FAQ answers, output rails (PII, system-prompt leaks, ungrounded answers), and hand-off to a person after repeated misses. Nothing is shown before the output rails pass. | Everyone; tickets: `support-agents` group |
+| **Search Lab** | Hybrid search + reranking, side by side: BM25 + vectors, weighted RRF or convex fusion, adaptive weights, MMR diversity, FlashRank or cross-encoder reranking. Compare two settings on one query, then save the result as an eval case. | Everyone |
+| **Data** | Chat with your database (text-to-SQL): SQLite, CSV/TSV files, tables found in your documents, PostgreSQL, MySQL and SQL Server / Azure SQL. One read-only query, checked before it runs, always shown and editable; charts chosen by code. | Per database (`groups`) |
+| **Research** | Agentic research assistant: you approve or edit the plan, then it searches within a budget, collects evidence cards with verbatim quotes, writes each section from them, checks every cited sentence and builds a report you can download (Markdown or Word). Jobs survive restarts. | Everyone (own jobs only) |
+| **Code** | Codebase Q&A: tree-sitter symbol index, repo map (PageRank), grep, file reading, find definitions and references, git log and blame. Answers cite `file:line`. | Everyone (readable repos) |
+| **Eval** | RAG evaluation dashboard: datasets, runs, side-by-side comparison with bootstrap confidence intervals, retrieval (hit@k, MRR, nDCG, recall), citation and faithfulness metrics, generated cases you review first, and live metrics from thumbs up/down. | Admins and `evaluator` group |
+| **Admin** | Enterprise knowledge base with access control: local users and groups, folder rules, audit log with a tamper check. | Admins |
+
+Tables and images (multimodal RAG): tables in CSV, Excel, Word, HTML, Markdown and PDF are indexed whole and row by row, and can be queried in the Data tab; images are captioned by a local vision model (`vision_model`) and become searchable.
+
 ## Features
 
 **Retrieval quality**
@@ -255,8 +272,37 @@ Set `router`, `verify`, `iterate`, `corrective` or `agent_mode` in `config.yaml`
 - Names in `ignore:` (`.git`, `node_modules`, `target`, ...) are skipped, as are
   file types not in `extensions:` and files over `max_file_mb`.
 - Removing a path from `config.yaml` removes its content from the index on the next start.
-- The server listens on 127.0.0.1 only by default. To reach it from another device, set `host`
-  and an `auth_token` (and add the name you browse to under `allowed_hosts`).
+- The server listens on 127.0.0.1 only by default. To reach it from another device, set `host`,
+  turn on `access_control` (or set an `auth_token`), and add the name you browse to under `allowed_hosts`.
+
+## Access control (multi-user)
+
+Off by default: one local user, as before. To share the app inside a team:
+
+```
+access_control: true
+default_groups: [all]                       # groups that may read files no rule covers
+access_rules:
+  - {path: ~/docs/hr, groups: [hr]}         # the longest matching path wins
+  - {path: ~/docs/eng, groups: [eng]}
+```
+
+```
+python -m rag users add alice --groups eng,hr --admin    # asks for the password (10 characters or more)
+python -m rag users add bob --groups eng
+python -m rag users list | groups bob eng,support-agents | disable bob | passwd bob | delete bob
+python -m rag users verify-audit                          # checks the audit log has not been edited
+```
+
+- Every chunk carries the groups of its file, and the search filters by them **before** ranking, in
+  Chroma, pgvector and the keyword index. A user never gets text, titles, file names, counts or
+  "closest matches" from a file they may not read, in any tab or agent tool.
+- Each user's uploads are private to them. Saved chats and research jobs belong to their owner.
+- Passwords are hashed with Argon2id. Sessions are server-side (HttpOnly, SameSite=Strict cookie,
+  idle and absolute timeouts), every write needs a CSRF token, and wrong passwords are slowed down
+  per address (a stranger cannot lock a real user out).
+- Admins change users and rules in the Admin tab too; a rule change re-labels the index in place.
+- `auth_token` still works for scripts; it acts as an admin.
 
 ## How auto-update works
 
@@ -285,6 +331,12 @@ All settings are in `config.yaml`, with comments. The ones that matter most:
 | `chunk_chars` / `code_chunk_chars` | 1200 / 2400 | Changing these rebuilds the index |
 | `embed_model`, `chat_model` | `nomic-embed-text`, `llama3.2` | Any models you have pulled; a new embedding model rebuilds the index |
 | `num_ctx` | 8192 | Lower it on low-memory machines |
+| `fusion` | `rrf` | `rrf` or `convex`; `adaptive_fusion` leans on keywords for IDs and codes, on vectors for questions |
+| `mmr_lambda` | 1.0 | Below 1 trades relevance for variety in the results |
+| `guard_*`, `support_*` | see config | Which rails run, PII handling (`redact` or `block`), hand-off after N misses |
+| `databases` | `[]` | `{name, url, groups}`; URLs may use `${ENV_VAR}` so passwords stay out of the file |
+| `sql_model`, `research_model`, `vision_model` | empty | Models for SQL, research and image captions; empty = `chat_model` (no captions without `vision_model`) |
+| `multimodal` | `auto` | Tables and images; installing `requirements-multimodal.txt` rebuilds the index |
 
 ### Measuring instead of guessing
 
@@ -317,6 +369,21 @@ number to set the "not found" threshold below.
 - The brace-language splitter is a lightweight scanner, not a parser. If a file's braces do not
   balance by its rules, that file falls back to size-based splitting.
 - The reranker and the default OCR models are English-centric.
+- The new modes (citations, support, search lab, data, research, code, eval, access control) were tested
+  with the stand-in model, a scripted model, SQLite, DuckDB and a local PostgreSQL 16, and in headless
+  Chromium. Not tested here: real Ollama models for these modes, real MySQL and SQL Server servers
+  (only their query checks and SQL dialects), vision models, and the cross-encoder reranker download.
+- Text-to-SQL needs a model that writes SQL well (qwen2.5-coder:7b or larger). Small models often fail;
+  the app then says so and shows the error, it does not guess. Give each database a read-only account
+  anyway: the app's own checks are a second line, not the only one.
+- The research assistant with a 3B model uses a fixed outline and quote-based evidence; reports are
+  plainer. Web research needs `web_search: true` and your own SearXNG.
+- Guardrails are pattern- and model-based. They reduce prompt injection and data leaks; they do not
+  make them impossible. Keep access control for anything that must stay private.
+- Known upstream issues (no fixed versions yet, December 2026): chromadb CVE-2026-45829/45830/45831/45833
+  affect Chroma's **server** API, which this app does not run (it uses Chroma embedded, with no port);
+  orjson CVE-2026-111182/111186/111189/120506 affect orjson, which only chromadb uses. For a shared,
+  multi-user install, `vector_store: pgvector` avoids loading both.
 
 ## Test
 
@@ -330,7 +397,11 @@ checks. `tests/test_openai_client.py` covers the hosted provider against a local
 OpenAI format: embeddings, streaming, structured output with fallback, and tool-call translation. `tests/test_pipeline.py` covers grading, retries, planning, iteration, self-correction, the agent's path
 limits, verification, web search and the API limits. `tests/test_documents.py` covers uploads, document
 selection, summaries, deletion and the upload safety checks. `tests/test_docker_config.py` covers the Docker
-settings: `RAG_*` overrides and the polling watcher. All of them run against fakes (no Ollama needed).
+settings: `RAG_*` overrides and the polling watcher. `test_access.py` (users, sessions, CSRF, throttling, ACL in every path, a canary file that must never leak),
+`test_citations.py`, `test_search_lab.py`, `test_support.py` (rails, PII, hand-off, nothing streamed before
+the rails), `test_sql.py` (read-only checks, write and file-access attempts refused, timeouts; PostgreSQL
+when a local server is available), `test_code.py`, `test_media.py`, `test_research.py` and `test_evals.py`
+cover the modes. All of them run against fakes (no Ollama needed).
 To exercise the whole app against the stand-in model:
 `python tests/fake_ollama.py 11500` in one terminal, then point `ollama_url` at it and run `python -m rag`.
 
@@ -366,8 +437,21 @@ rag/                     the application
   App           server.py         FastAPI app: chat, query rewriting, security, query log
                 chats.py          saved conversations
                 config.py         settings, RAG_* environment overrides, validation
-                static/index.html chat UI
-  Quality       eval.py           golden-set retrieval and answer evaluation
+                static/           UI: index.html, app.css, js/ (one file per tab, no inline script)
+  Quality       eval.py           golden-set retrieval and answer evaluation (CLI)
+                evals.py, eval_api.py   eval store, metrics, runs, comparison (Eval tab)
+  Access        access.py         groups, path rules, ACL labels
+                auth.py           users, Argon2id, sessions, throttle, audit log
+                admin_api.py      Admin tab API
+                context.py        shared app state for the mode modules
+  Modes         citations.py      exact-quote citation checks, page and line locations
+                search_lab.py     Search Lab API
+                guard.py          guardrails: injection, PII, secrets, output rails
+                support.py        support chatbot, FAQ, tickets, hand-off
+                sql.py, sql_api.py      text-to-SQL: checks, read-only sources, schema linking, charts
+                research.py, research_api.py   research jobs: plan, budget, evidence, report
+                codeindex.py, code_api.py      code symbols, repo map, grep, git; Code tab agent
+                media.py          tables and images: extraction, captions, assets
 
 eval/                    golden questions for rag.eval
 tests/                   pytest suites, the stand-in model (fake_ollama.py), real-Ollama smoke test, browser test (ui/)

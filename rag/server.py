@@ -183,17 +183,20 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if auth is None:
             return {"user": "system", "admin": True, "access_control": False}
         ip = request.client.host if request.client else "?"
-        keys = ("u:" + body.user.lower(), "ip:" + ip)
-        wait = auth.throttle.wait(*keys)
+        user = body.user.lower()
+        keys = ("ip:" + ip, f"u:{user}@{ip}")
+        wait = max(auth.throttle.wait(*keys), auth.user_throttle.wait("u:" + user))
         if wait > 0:
             auth.audit(body.user.lower()[:64], "login", "", "throttled", {"ip": ip})
             return JSONResponse({"error": f"too many attempts; try again in {int(wait) + 1} s"}, status_code=429)
         p = auth.check_password(body.user, body.password)
         if p is None:
             auth.throttle.failed(*keys)
+            auth.user_throttle.failed("u:" + user)
             auth.audit(body.user.lower()[:64], "login", "", "failed", {"ip": ip})
             return JSONResponse({"error": "wrong user name or password"}, status_code=401)
         auth.throttle.ok(*keys)
+        auth.user_throttle.ok("u:" + user)
         auth.end_session(request.cookies.get(SESSION_COOKIE))  # never reuse an old session id
         sid, csrf = auth.create_session(p.name)
         auth.audit(p.name, "login", "", "ok", {"ip": ip})

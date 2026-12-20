@@ -100,7 +100,7 @@ def main():
     if cfg.host not in LOOPBACK and not cfg.auth_token and not cfg.access_control:
         if not cfg.allow_unauthenticated_bind:
             raise SystemExit(f"host is {cfg.host}, which exposes your files to the network. "
-                             "Set auth_token in config.yaml, or use host: 127.0.0.1")
+                             "Turn on access_control or set auth_token in config.yaml, or use host: 127.0.0.1")
         logging.getLogger("rag").warning(
             "Listening on %s without auth_token (allow_unauthenticated_bind). Publish the port "
             "on 127.0.0.1 only, or set auth_token.", cfg.host)

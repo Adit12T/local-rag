@@ -74,7 +74,10 @@ class Auth:
         self.lock = threading.RLock()
         self.ph = PasswordHasher()
         self.session_s, self.idle_s = session_hours * 3600, idle_minutes * 60
-        self.throttle = Throttle()
+        self.throttle = Throttle()  # per address and per user-from-address: 5 free tries
+        # per user from anywhere: only a backstop against guessing spread over many addresses, so set high
+        # enough that a stranger cannot lock a real user out with a few wrong passwords
+        self.user_throttle = Throttle(free=30, base=60.0)
         self._dummy = self.ph.hash(secrets.token_hex(16))  # equal work when the user does not exist
         with self.lock, self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, pw TEXT, groups TEXT,"

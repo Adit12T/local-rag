@@ -16,7 +16,6 @@ import time
 from collections import deque
 from pathlib import Path
 
-import chromadb
 
 from .access import AccessPolicy
 from .config import Config
@@ -153,6 +152,7 @@ class Indexer:
             if rebuild:
                 col.reset()
             return col
+        import chromadb  # only when used: pgvector setups never load it (or its orjson dependency)
         client = chromadb.PersistentClient(path=str(cfg.data_dir / "chroma"))
         if rebuild:
             for name in (COLLECTION, "documents"):  # "documents" = pre-v2 collection

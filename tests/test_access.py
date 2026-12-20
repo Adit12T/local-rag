@@ -299,3 +299,13 @@ def test_user_who_may_read_nothing_sees_nothing(kb):
     text, events = chat_text(g, "When do deploys happen?")
     sources = [s for e in events if e["type"] == "sources" for s in e["sources"]]
     assert sources == [] and "Thursday" not in text and not kb["llm"].prompts
+
+
+def test_strangers_cannot_lock_a_user_out(kb):
+    from fastapi.testclient import TestClient
+    attacker = TestClient(kb["app"], base_url="http://localhost", client=("203.0.113.9", 4000))
+    for _ in range(8):
+        attacker.post("/api/login", json={"user": "eli", "password": "wrong password"})
+    assert attacker.post("/api/login", json={"user": "eli", "password": PW}).status_code == 429  # the attacker is slowed
+    real = TestClient(kb["app"], base_url="http://localhost", client=("198.51.100.7", 4000))
+    assert real.post("/api/login", json={"user": "eli", "password": PW}).status_code == 200  # eli still gets in
