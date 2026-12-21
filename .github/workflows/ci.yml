@@ -18,8 +18,41 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - run: pip install -r requirements.txt -r requirements-code.txt -r requirements-sql.txt pymysql httpx pytest
+      - run: pip install -r requirements.txt -r requirements-code.txt -r requirements-sql.txt pymysql httpx pytest openai
       - run: python -m pytest -q tests
+
+  api:
+    # The public API as a client sees it: contract fuzzing, retrieval quality gate, short load test, known CVEs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt schemathesis pip-audit
+      - name: Retrieval quality must not drop
+        run: |
+          python tests/fake_ollama.py 11500 > fake_ollama.log 2>&1 &
+          sleep 2
+          python -m rag.eval tests/ci/golden.yaml -c tests/ci/config.yaml --fail-below hit@1=0.8 --fail-below hit@5=1.0
+      - name: Start the server
+        run: |
+          python -m rag -c tests/ci/config.yaml > rag.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8771/startupz >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8771/readyz
+      - name: Contract test (every documented route, valid and invalid input)
+        run: bash tests/ci/contract.sh
+      - name: Load test (overload must give 429/503, never errors)
+        run: |
+          KEY=$(python -m rag keys create load -c tests/ci/config.yaml --scopes query,search | head -1)
+          python tools/loadtest.py --url http://127.0.0.1:8771 --key "$KEY" --users 4 --seconds 10 "When do deploys happen?" | tee load.txt
+          grep -q "'ok'" load.txt
+          ! head -1 load.txt | grep -E "stream error|Error|Exception|\b50[024]:"
+      - name: Known vulnerabilities (report only; some have no fix yet, see README)
+        run: pip-audit -r requirements.txt || true
+      - if: always()
+        run: tail -50 rag.log
 
   pgvector:
     # The pgvector store against a real Postgres, set up like Supabase (extension in the `extensions` schema).
@@ -54,13 +87,19 @@ jobs:
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.host-ollama.yml config -q
           docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile monitoring config -q
+          docker run --rm -v "$PWD/deploy:/d:ro" --entrypoint promtool prom/prometheus:v3.5.0 check rules /d/alerts.yml
       - name: Build image
         run: docker build -t local-rag:ci .
       - name: Start container and check the UI answers
         run: |
-          docker run -d --name rag -p 127.0.0.1:8000:8000 -e RAG_ALLOW_UNAUTHENTICATED_BIND=true local-rag:ci
+          docker run -d --name rag --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -v rag-ci:/data -p 127.0.0.1:8000:8000 -e RAG_ALLOW_UNAUTHENTICATED_BIND=true local-rag:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/ >/dev/null && break; sleep 2; done
           curl -fsS http://127.0.0.1:8000/ >/dev/null
+          curl -fsS http://127.0.0.1:8000/livez
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/v1/models)" = 401
+          KEY=$(docker exec rag python -m rag keys create ci -c /app/config.yaml | head -1)
+          curl -fsS -H "Authorization: Bearer $KEY" http://127.0.0.1:8000/v1/models
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8000/)" = 400
           docker logs rag
 

@@ -126,6 +126,7 @@ class Indexer:
         self.store = Store(cfg.data_dir / "index.sqlite")
         self.lock = threading.RLock()
         self.events: deque = deque(maxlen=50)  # recent index changes, shown in the UI
+        self.generation = 0  # changes whenever content or access labels change; answer caches key on it
         self.busy = False
         self.last_sync: float | None = None
         if not self.store.fts and cfg.retrieval_mode != "dense":
@@ -497,6 +498,8 @@ class Indexer:
 
     def _event(self, action: str, path: str, detail: str = ""):
         self.events.appendleft({"time": time.time(), "action": action, "path": path, "detail": detail})
+        if action in ("added", "updated", "removed", "relabelled"):
+            self.generation += 1
         if action in ("added", "updated", "removed"):
             for listener in self.listeners:
                 try:

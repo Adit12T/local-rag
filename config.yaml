@@ -181,6 +181,20 @@ access_rules: []         # seeds the Admin tab on first start, e.g.
 session_hours: 12
 session_idle_minutes: 120
 
+# ---- Production API (/v1) ----
+# For other programs: python -m rag keys create my-app   (or the API tab). Every call needs a key.
+api: true
+api_generation_slots: 1        # answers written at the same time; match OLLAMA_NUM_PARALLEL
+api_queue_size: 16             # requests that may wait for a slot; more get 503 + Retry-After (at most 30)
+api_queue_wait_s: 30
+api_request_timeout_s: 300
+api_requests_per_minute: 120   # per key; a key can have its own limits
+api_tokens_per_day: 500000     # per key, input + output; 0 = no limit
+api_concurrent_per_key: 2
+api_max_output_tokens: 2048
+api_cache_ttl_s: 600           # same question, same access, unchanged documents; 0 = off
+webhook_allow_hosts: []        # private hosts that webhooks may call, e.g. [localhost]; public https is always allowed
+
 # ---- Server ----
 data_dir: ./rag_data
 host: 127.0.0.1          # keep on loopback unless you set auth_token

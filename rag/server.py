@@ -18,6 +18,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import SYSTEM, AccessPolicy, user_group
@@ -76,6 +77,25 @@ def _build_policy(cfg: Config, auth, upload_dir) -> AccessPolicy:
     return AccessPolicy(cfg.access_control, rules, cfg.default_groups, upload_dir)
 
 
+def open_index_like_server(cfg: Config, indexer: Indexer):
+    """For command-line tools that sync the index: the same folders and access labels as the server.
+    Without this a sync would forget uploads and label every file as readable by everyone."""
+    from types import SimpleNamespace
+    auth = None
+    if cfg.access_control:
+        from .auth import Auth
+        auth = Auth(cfg.data_dir / "auth.sqlite")
+    uploads = (cfg.data_dir / "uploads").resolve() if cfg.uploads else None
+    if uploads and uploads.is_dir() and uploads not in cfg.paths:
+        cfg.paths.append(uploads)
+    indexer.upload_dir = uploads
+    indexer.policy = _build_policy(cfg, auth, uploads)
+    if cfg.api:
+        from .v1.collections import Collections
+        from .v1.db import Db
+        Collections(SimpleNamespace(cfg=cfg, indexer=indexer, policy=indexer.policy), Db(cfg.data_dir / "api.sqlite"))
+
+
 def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
     upload_dir = None
     if cfg.uploads:  # uploaded documents live in their own allowed folder inside data_dir
@@ -113,7 +133,11 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
         if watch:
             watcher.start()  # start first so nothing changed during the sync is missed
             threading.Thread(target=initial_sync, daemon=True, name="rag-sync").start()
+        if "api" in ctx.extras:
+            ctx.extras["api"].start()
         yield
+        if "api" in ctx.extras:
+            await run_in_threadpool(ctx.extras["api"].stop)
         if watch:
             watcher.stop()
 
@@ -129,7 +153,8 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        path, method = request.url.path, request.method
+        # scope["path"] is what the router matches; request.url is built from headers (CVE-2026-48710)
+        path, method = request.scope["path"], request.method
         # 1. Same origin for writes: a web page you visit can send a plain form POST (for example a file
         #    upload) to this server. Browsers always send Origin on such requests: refuse foreign ones.
         if method not in ("GET", "HEAD", "OPTIONS"):
@@ -457,6 +482,11 @@ def create_app(cfg: Config, llm, watch: bool = True) -> FastAPI:
                 log.warning("mode %s unavailable: %s", name, e)
             continue
         module.install(app, ctx)
+    if cfg.api:  # last, so it is outermost: /v1 has its own authentication and never sees the UI's sessions
+        from . import keys_api
+        from .v1.app import install as install_v1
+        install_v1(app, ctx, sorted(hosts))
+        keys_api.install(app, ctx)
     return app
 
 

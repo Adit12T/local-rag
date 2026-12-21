@@ -1,0 +1,13 @@
+# For the CI "api" job, with the stand-in model (tests/fake_ollama.py on port 11500). Run from the repository root.
+paths: [tests/ci/docs]
+extensions: [.md, .txt]
+ollama_url: http://127.0.0.1:11500
+chat_model: llama3.2
+rerank: "off"
+ocr: "off"
+data_dir: /tmp/local-rag-ci
+port: 8771
+rescan_minutes: 0
+api_requests_per_minute: 100000
+api_tokens_per_day: 0
+api_queue_size: 2

@@ -36,11 +36,13 @@ class Principal:
     name: str
     groups: frozenset = field(default_factory=frozenset)
     admin: bool = False
+    private: bool = True  # False for an API key limited to some groups: it cannot read its owner's own uploads
 
     @property
     def all_groups(self) -> frozenset:
         """Explicit groups + everyone + the user's private group (own uploads)."""
-        return frozenset(self.groups) | {EVERYONE, user_group(self.name)}
+        own = {user_group(self.name)} if self.private else set()
+        return frozenset(self.groups) | {EVERYONE} | own
 
     def can_read(self, label: str) -> bool:
         return self.admin or bool(self.all_groups & set(label.split(",")))
@@ -59,6 +61,8 @@ class AccessPolicy:
                  upload_dir: Path | None = None):
         self.enabled = enabled
         self.upload_dir = upload_dir
+        self.collections_dir: Path | None = None        # API collections: <dir>/<collection id>/<file>
+        self.collection_groups: dict[str, list[str]] = {}
         self.default_groups = sorted({clean_group(g) for g in (default_groups or [EVERYONE])}) or [EVERYONE]
         self.set_rules(rules or [])
 
@@ -80,6 +84,9 @@ class AccessPolicy:
             rel = Path(path).relative_to(self.upload_dir).parts
             # uploads/<user>/file: private to that user; anything else in uploads/: admins only
             return [user_group(rel[0])] if len(rel) > 1 else ["admin"]
+        if self.collections_dir and _is_under(path, str(self.collections_dir)):
+            rel = Path(path).relative_to(self.collections_dir).parts
+            return self.collection_groups.get(rel[0] if rel else "", ["admin"])  # unknown collection: admins only
         for rule in self.rules:
             if _is_under(path, rule["path"]):
                 return rule["groups"]

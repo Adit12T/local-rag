@@ -136,6 +136,19 @@ class Config:
     session_hours: float = 12
     session_idle_minutes: float = 120
 
+    # Production API (/v1): API keys, limits, background ingestion, OpenAI-compatible chat
+    api: bool = True                        # every /v1 call needs a key, so it is closed until you create one
+    api_generation_slots: int = 1           # answers generated at the same time (match OLLAMA_NUM_PARALLEL)
+    api_queue_size: int = 16                # requests that may wait for a slot; more get 503 + Retry-After
+    api_queue_wait_s: float = 30
+    api_request_timeout_s: float = 300
+    api_requests_per_minute: int = 120      # per key
+    api_tokens_per_day: int = 500000        # per key, input + output (0 = no limit)
+    api_concurrent_per_key: int = 2
+    api_max_output_tokens: int = 2048
+    api_cache_ttl_s: float = 600            # identical question, same access, unchanged documents (0 = off)
+    webhook_allow_hosts: list[str] = field(default_factory=list)  # private hosts webhooks may call, e.g. [localhost]
+
     # Server
     data_dir: Path = Path("./rag_data")
     host: str = "127.0.0.1"
@@ -181,7 +194,7 @@ def env_overrides(environ=None) -> dict:
             continue
         kind = hints[name]
         if name in ("paths", "extensions", "ignore", "allowed_hosts", "default_groups", "lab_rerank_models",
-                    "support_topics", "guard_extra_patterns"):
+                    "support_topics", "guard_extra_patterns", "webhook_allow_hosts"):
             out[name] = [v.strip() for v in raw.split(",") if v.strip()]
         elif name == "data_dir":
             out[name] = raw
@@ -249,6 +262,10 @@ def load_config(path: str = "config.yaml") -> Config:
         raise SystemExit("verify must be auto, llm, guardian, minicheck or off")
     if cfg.web_search and not cfg.searxng_url.startswith(("http://", "https://")):
         raise SystemExit("web_search needs searxng_url (the address of your SearXNG instance)")
+    cfg.api_generation_slots = max(1, min(cfg.api_generation_slots, 32))
+    cfg.api_queue_size = max(0, min(cfg.api_queue_size, 30))  # waiting requests hold a worker thread each
+    cfg.api_requests_per_minute = max(1, cfg.api_requests_per_minute)
+    cfg.api_concurrent_per_key = max(1, cfg.api_concurrent_per_key)
     cfg.max_sub_queries = max(1, min(cfg.max_sub_queries, 5))
     cfg.max_rounds = max(1, min(cfg.max_rounds, 3))
     cfg.max_corrective_retries = max(0, min(cfg.max_corrective_retries, 2))

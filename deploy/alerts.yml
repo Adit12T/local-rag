@@ -1,0 +1,40 @@
+# Service goal: 99.5% of API requests are answered without a server error (measured over 28 days).
+# "Burn rate" 14.4 uses up 2% of the monthly allowance in one hour; 6 uses 5% in six hours.
+groups:
+  - name: local-rag
+    rules:
+      - record: rag:errors:ratio5m
+        expr: sum(rate(rag_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(rag_requests_total[5m])), 0.001)
+      - record: rag:errors:ratio1h
+        expr: sum(rate(rag_requests_total{status=~"5.."}[1h])) / clamp_min(sum(rate(rag_requests_total[1h])), 0.001)
+      - record: rag:errors:ratio30m
+        expr: sum(rate(rag_requests_total{status=~"5.."}[30m])) / clamp_min(sum(rate(rag_requests_total[30m])), 0.001)
+      - record: rag:errors:ratio6h
+        expr: sum(rate(rag_requests_total{status=~"5.."}[6h])) / clamp_min(sum(rate(rag_requests_total[6h])), 0.001)
+      - alert: RagErrorsFast
+        expr: rag:errors:ratio1h > 14.4 * 0.005 and rag:errors:ratio5m > 14.4 * 0.005
+        labels: {severity: page}
+        annotations: {summary: "Many API requests fail right now"}
+      - alert: RagErrorsSlow
+        expr: rag:errors:ratio6h > 6 * 0.005 and rag:errors:ratio30m > 6 * 0.005
+        labels: {severity: ticket}
+        annotations: {summary: "API errors are above the goal for hours"}
+      - alert: RagDown
+        expr: up{job="local-rag"} == 0
+        for: 2m
+        labels: {severity: page}
+      - alert: RagModelDown
+        expr: rag_model_available == 0
+        for: 2m
+        labels: {severity: page}
+        annotations: {summary: "The model server does not answer; only degraded answers are possible"}
+      - alert: RagOverloaded
+        expr: sum(rate(rag_rejected_total{reason="overloaded"}[10m])) > 0.1
+        for: 10m
+        labels: {severity: ticket}
+        annotations: {summary: "Requests are refused because the model is busy: add slots or a faster model"}
+      - alert: RagCitationsUnsupported
+        expr: sum(rate(rag_citations_total{status=~"unsupported|invalid"}[6h])) / clamp_min(sum(rate(rag_citations_total[6h])), 0.0001) > 0.05
+        for: 1h
+        labels: {severity: ticket}
+        annotations: {summary: "More than 5% of citations do not match their source"}

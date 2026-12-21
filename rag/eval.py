@@ -127,6 +127,8 @@ def main():
     llm = make_llm(cfg)
     reranker = Reranker(cfg.rerank_model, str(cfg.data_dir / "models"), cfg.rerank)
     indexer = Indexer(cfg, llm, reranker, Ocr(cfg.ocr))
+    from .server import open_index_like_server
+    open_index_like_server(cfg, indexer)
     print("Syncing index:", indexer.sync())
 
     runs = [("dense", False), ("keyword", False), ("hybrid", False)]

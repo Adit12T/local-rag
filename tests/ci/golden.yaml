@@ -1,0 +1,5 @@
+- {question: "When do production deploys happen?", expect: deploy.md}
+- {question: "What do rollbacks use?", expect: deploy.md}
+- {question: "How long does the orders topic keep messages?", expect: kafka.md}
+- {question: "Which team owns Orion Billing?", expect: orion-billing.md}
+- {question: "How many approvals does the payments-core repository need?", expect: orion-billing.md}
