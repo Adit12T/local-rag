@@ -12,7 +12,8 @@ from typing import Iterator
 
 import requests
 
-from .ollama_client import OllamaError
+from .ollama_client import ModelUnavailable, OllamaError
+from .resilience import OPTIONS, Breaker, record, send
 
 log = logging.getLogger("rag.openai")
 
@@ -26,6 +27,11 @@ class OpenAICompatible:
         self.chat_model = chat_model
         self.temperature = temperature
         self.timeout = timeout
+        self.breaker = Breaker()
+
+    def ping(self) -> bool:
+        """Hosted APIs bill or limit probes, so readiness only looks at recent failures."""
+        return not self.breaker.open
 
     @property
     def signature(self) -> str:
@@ -34,10 +40,9 @@ class OpenAICompatible:
 
     def _post(self, route: str, payload: dict, stream: bool = False) -> requests.Response:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        try:
-            r = requests.post(self.url + route, json=payload, headers=headers, stream=stream, timeout=self.timeout)
-        except requests.ConnectionError as e:
-            raise OllamaError(f"Cannot reach the model API at {self.url}") from e
+        r = send(self.breaker, lambda: requests.post(self.url + route, json=payload, headers=headers, stream=stream,
+                                                     timeout=self.timeout),
+                 ModelUnavailable, f"the model API at {self.url}")
         if r.status_code in (401, 403):
             raise OllamaError(f"The model API refused the key (HTTP {r.status_code}); check openai_api_key")
         if not r.ok:
@@ -61,22 +66,28 @@ class OpenAICompatible:
     # --- Chat ------------------------------------------------------------------------------------
     def _chat(self, messages: list[dict], **extra) -> dict:
         payload = {"model": self.chat_model, "messages": to_openai(messages), "temperature": 0, **extra}
-        return self._post("/chat/completions", payload).json()["choices"][0]["message"]
+        data = self._post("/chat/completions", payload).json()
+        used = data.get("usage") or {}
+        record(used.get("prompt_tokens"), used.get("completion_tokens"))
+        return data["choices"][0]["message"]
 
     def chat_stream(self, messages: list[dict]) -> Iterator[str]:
         payload = {"model": self.chat_model, "messages": to_openai(messages), "stream": True,
                    "temperature": self.temperature}
-        r = self._post("/chat/completions", payload, stream=True)
-        for line in r.iter_lines():
-            if not line or not line.startswith(b"data:"):
-                continue
-            data = line[5:].strip()
-            if data == b"[DONE]":
-                break
-            choices = json.loads(data).get("choices") or [{}]
-            piece = (choices[0].get("delta") or {}).get("content")
-            if piece:
-                yield piece
+        payload.update({k: v for k, v in OPTIONS.get().items() if v is not None})
+        with self._post("/chat/completions", payload, stream=True) as r:
+            for line in r.iter_lines():
+                if not line or not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    break
+                choices = json.loads(data).get("choices") or [{}]
+                piece = (choices[0].get("delta") or {}).get("content")
+                if piece:
+                    yield piece
+                if choices[0].get("finish_reason") == "length":
+                    record(0, 0, "length")
 
     def chat_json(self, messages: list[dict], schema: dict) -> dict:
         """Structured output: JSON schema where supported, plain JSON mode otherwise."""

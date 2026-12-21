@@ -9,9 +9,12 @@ import hashlib
 import json
 import math
 import re
+import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+DELAY = float(os.environ.get("FAKE_TOKEN_MS", "0")) / 1000  # to imitate a slow model in load tests
 STOP = set("a an and are as at be by do does for from how in is it of on or the this to was what when where which "
            "who why with you your our we i".split())
 
@@ -74,6 +77,8 @@ def answer_for(messages):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def _json(self, obj, code=200):
         data = json.dumps(obj).encode()
         self.send_response(code)
@@ -81,6 +86,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def do_GET(self):
+        self._json({"version": "0-fake"} if self.path == "/api/version" else {"error": "not found"},
+                   200 if self.path == "/api/version" else 404)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -114,10 +123,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"message": {"role": "assistant", "content": text}})
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")  # like Ollama: each piece arrives as it is written
             self.end_headers()
-            for piece in re.findall(r"\S+\s*", text):
-                self.wfile.write((json.dumps({"message": {"content": piece}, "done": False}) + "\n").encode())
-            self.wfile.write((json.dumps({"message": {"content": ""}, "done": True}) + "\n").encode())
+
+            def send(obj):
+                line = (json.dumps(obj) + "\n").encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
+                self.wfile.flush()
+            pieces = re.findall(r"\S+\s*", text)
+            try:
+                for piece in pieces:
+                    time.sleep(DELAY)
+                    send({"message": {"content": piece}, "done": False})
+                send({"message": {"content": ""}, "done": True, "done_reason": "stop", "eval_count": len(pieces),
+                      "prompt_eval_count": sum(len(m["content"]) for m in msgs) // 4})
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the app stopped listening (cancelled)
             return
         self._json({"error": "not found"}, 404)
 

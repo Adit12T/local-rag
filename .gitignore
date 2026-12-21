@@ -1,4 +1,6 @@
 rag_data/
+deploy/metrics-key
+backups/
 .venv/
 venv/
 __pycache__/
@@ -7,3 +9,4 @@ __pycache__/
 .idea/
 .vscode/
 node_modules/
+.schemathesis/

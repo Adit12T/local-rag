@@ -6,6 +6,8 @@ from typing import Iterator
 
 import requests
 
+from .resilience import OPTIONS, Breaker, record, send
+
 log = logging.getLogger("rag.ollama")
 
 # Some embedding models are trained with task prefixes and retrieve worse without them.
@@ -34,6 +36,10 @@ class OllamaError(RuntimeError):
     pass
 
 
+class ModelUnavailable(OllamaError):
+    """The model server cannot be reached (down, restarting, overloaded): worth trying again later."""
+
+
 class Ollama:
     def __init__(self, url: str, embed_model: str, chat_model: str, query_prefix: str | None = None,
                  doc_prefix: str | None = None, num_ctx: int = 8192, temperature: float = 0.1):
@@ -44,6 +50,14 @@ class Ollama:
         self.query_prefix = auto_q if query_prefix is None else query_prefix
         self.doc_prefix = auto_d if doc_prefix is None else doc_prefix
         self.options = {"num_ctx": num_ctx, "temperature": temperature}
+        self.breaker = Breaker()
+
+    def ping(self) -> bool:
+        """Is the server there? (readiness probe; no model is loaded)"""
+        try:
+            return requests.get(self.url + "/api/version", timeout=2).ok
+        except requests.RequestException:
+            return False
 
     @property
     def signature(self) -> str:
@@ -51,10 +65,8 @@ class Ollama:
         return f"{self.embed_model}|{self.query_prefix}|{self.doc_prefix}"
 
     def _post(self, route: str, payload: dict, stream: bool = False):
-        try:
-            r = requests.post(self.url + route, json=payload, stream=stream, timeout=600)
-        except requests.ConnectionError as e:
-            raise OllamaError(f"Cannot reach Ollama at {self.url}. Is it running? (`ollama serve`)") from e
+        r = send(self.breaker, lambda: requests.post(self.url + route, json=payload, stream=stream, timeout=(5, 600)),
+                 ModelUnavailable, f"Ollama at {self.url}")
         if r.status_code == 404:
             model = payload.get("model")
             raise OllamaError(f"Model '{model}' not found. Run: ollama pull {model}")
@@ -85,23 +97,33 @@ class Ollama:
         return self._embed([self.query_prefix + text])[0]
 
     def chat_stream(self, messages: list[dict]) -> Iterator[str]:
-        payload = {"model": self.chat_model, "messages": messages, "stream": True, "options": self.options}
-        r = self._post("/api/chat", payload, stream=True)
-        for line in r.iter_lines():
-            if not line:
-                continue
-            data = json.loads(line)
-            if data.get("error"):
-                raise OllamaError(data["error"])
-            piece = data.get("message", {}).get("content", "")
-            if piece:
-                yield piece
+        asked, options = OPTIONS.get(), dict(self.options)
+        if asked.get("max_tokens"):
+            options["num_predict"] = asked["max_tokens"]
+        if asked.get("temperature") is not None:
+            options["temperature"] = asked["temperature"]
+        payload = {"model": self.chat_model, "messages": messages, "stream": True, "options": options}
+        # `with`: closing this generator early (the client went away) closes the connection, and Ollama stops
+        with self._post("/api/chat", payload, stream=True) as r:
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                data = json.loads(line)
+                if data.get("error"):
+                    raise OllamaError(data["error"])
+                piece = data.get("message", {}).get("content", "")
+                if piece:
+                    yield piece
+                if data.get("done"):
+                    record(data.get("prompt_eval_count"), data.get("eval_count"), data.get("done_reason"))
 
     def chat_json(self, messages: list[dict], schema: dict) -> dict:
         """One non-streaming call constrained to a JSON schema (structured output)."""
         payload = {"model": self.chat_model, "messages": messages, "stream": False, "format": schema,
                    "options": {**self.options, "temperature": 0}}
-        out = json.loads(self._post("/api/chat", payload).json()["message"]["content"])
+        data = self._post("/api/chat", payload).json()
+        record(data.get("prompt_eval_count"), data.get("eval_count"))
+        out = json.loads(data["message"]["content"])
         if not isinstance(out, dict):
             raise OllamaError("structured output was not a JSON object")
         return out
@@ -110,7 +132,9 @@ class Ollama:
         """One non-streaming call that may return tool calls (Ollama `tools`)."""
         payload = {"model": self.chat_model, "messages": messages, "stream": False, "tools": tools,
                    "options": {**self.options, "temperature": 0}}
-        return self._post("/api/chat", payload).json().get("message", {})
+        data = self._post("/api/chat", payload).json()
+        record(data.get("prompt_eval_count"), data.get("eval_count"))
+        return data.get("message", {})
 
     def guardian_check(self, model: str, document: str, claim: str) -> bool:
         """Grounding check with IBM Granite Guardian (granite4.1-guardian, Apache 2.0). True = supported.

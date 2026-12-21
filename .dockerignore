@@ -10,4 +10,8 @@ rag_data
 .DS_Store
 tests
 eval
+deploy
+clients
+tools
+backups
 docker-compose*.yml

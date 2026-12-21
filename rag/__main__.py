@@ -86,11 +86,67 @@ def users_cli(argv: list[str]) -> int:
     return 0
 
 
+def keys_cli(argv: list[str]) -> int:
+    """python -m rag keys create|list|rotate|revoke"""
+    from .v1.db import Db
+    from .v1.keys import DEFAULT_SCOPES, SCOPES, Keys
+
+    parser = argparse.ArgumentParser(prog="python -m rag keys", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog="scopes:\n" + "\n".join(f"  {k:16} {v}" for k, v in SCOPES.items()))
+    parser.add_argument("-c", "--config", default="config.yaml")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    after = argparse.ArgumentParser(add_help=False)  # -c works before and after the command
+    after.add_argument("-c", "--config", default=argparse.SUPPRESS)
+    c = sub.add_parser("create", help="create a key and print it once", parents=[after])
+    c.add_argument("name")
+    c.add_argument("--owner", default="", help="user the key acts for (needed with access_control)")
+    c.add_argument("--scopes", default=",".join(DEFAULT_SCOPES), help="comma-separated")
+    c.add_argument("--groups", default=None, help="limit the key to some of its owner's groups")
+    c.add_argument("--days", type=int, default=90, help="days until it expires; 0 = never")
+    sub.add_parser("list", parents=[after])
+    r = sub.add_parser("rotate", help="new secret, same settings", parents=[after])
+    r.add_argument("id")
+    r.add_argument("--overlap-hours", type=float, default=24)
+    sub.add_parser("revoke", parents=[after]).add_argument("id")
+    args = parser.parse_args(argv)
+    cfg = load_config(args.config)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    auth = None
+    if cfg.access_control:
+        from .auth import Auth
+        auth = Auth(cfg.data_dir / "auth.sqlite")
+    keys = Keys(Db(cfg.data_dir / "api.sqlite"), auth, auth.audit if auth else None)
+
+    def split(text):
+        return [x.strip() for x in text.split(",") if x.strip()]
+    try:
+        if args.cmd in ("create", "rotate"):
+            k = (keys.create(args.name, args.owner, split(args.scopes), None if args.groups is None else split(args.groups),
+                             args.days or None) if args.cmd == "create" else keys.rotate(args.id, args.overlap_hours))
+            print(f"{k['key']}\n\nShown once: store it now. id {k['id']}, scopes {', '.join(k['scopes'])}")
+        elif args.cmd == "list":
+            for k in keys.list():
+                print(f"{k['id']}  {k['status']:9} {k['owner']:16} {k['name']:24} {','.join(k['scopes'])}")
+        elif not keys.revoke(args.id):
+            raise KeyError(args.id)
+        else:
+            print(f"revoked {args.id}")
+    except KeyError as e:
+        raise SystemExit(f"error: no active key {e}") from None
+    except ValueError as e:
+        raise SystemExit(f"error: {e}") from None
+    return 0
+
+
 def main():
     import sys
 
-    if len(sys.argv) > 1 and sys.argv[1] == "users":
-        raise SystemExit(users_cli(sys.argv[2:]))
+    commands = {"users": users_cli, "keys": keys_cli}
+    if len(sys.argv) > 1 and sys.argv[1] in commands:
+        raise SystemExit(commands[sys.argv[1]](sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] in ("backup", "restore"):
+        from .backup import cli
+        raise SystemExit(cli(sys.argv[1:]))
     parser = argparse.ArgumentParser(description="Local RAG over your allowed folders")
     parser.add_argument("-c", "--config", default="config.yaml")
     args = parser.parse_args()
@@ -108,7 +164,10 @@ def main():
         logging.getLogger("rag").warning("vector_store: pgvector stores document chunks in Postgres "
                                          "(namespace %r); RLS keeps them out of the Data API", cfg.pgvector_namespace)
     print(f"\n  Local RAG -> http://{cfg.host}:{cfg.port}\n")
-    uvicorn.run(create_app(cfg, make_llm(cfg)), host=cfg.host, port=cfg.port, log_level="warning")
+    from .backup import lock_data_dir
+    lock = lock_data_dir(cfg.data_dir)  # noqa: F841 - held until the process ends
+    uvicorn.run(create_app(cfg, make_llm(cfg)), host=cfg.host, port=cfg.port, log_level="warning",
+                timeout_graceful_shutdown=30)
 
 
 if __name__ == "__main__":

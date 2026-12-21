@@ -1,0 +1,63 @@
+# Hardened settings, and optional monitoring, on top of docker-compose.yml.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec rag python -m rag keys create my-app -c /app/config.yaml
+#
+# With Prometheus and Grafana (http://127.0.0.1:3000):
+#   python -m rag keys create prometheus --scopes metrics     (inside the container, as above)
+#   save the key in deploy/metrics-key (git-ignored), set GRAFANA_PASSWORD, then add:  --profile monitoring
+services:
+  rag:
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: ${RAG_MEMORY:-4g}
+    stop_grace_period: 45s        # answers in progress may finish
+    environment:
+      RAG_ALLOWED_HOSTS: ${RAG_ALLOWED_HOSTS:-rag}   # "rag" is the name Prometheus uses; add your public name
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  ollama:
+    security_opt: ["no-new-privileges:true"]
+    # No ports on purpose: Ollama has no authentication and must never be reachable from outside.
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=30d]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    secrets: [metrics_key]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  grafana:                        # AGPL-3.0; the unmodified upstream image
+    image: grafana/grafana:12.1.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/grafana-provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+secrets:
+  metrics_key:
+    file: ./deploy/metrics-key
+
+volumes:
+  prometheus-data:
+  grafana-data:
