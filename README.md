@@ -120,7 +120,7 @@ Tables and images (multimodal RAG): tables in CSV, Excel, Word, HTML, Markdown a
    ollama pull llama3.2
    ```
 
-2. Install the Python dependencies (Python 3.10+):
+2. Install the Python dependencies (Python 3.11+):
 
    ```
    python -m venv .venv
