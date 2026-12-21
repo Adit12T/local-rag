@@ -595,8 +595,10 @@ def ops_app(api: Api) -> FastAPI:
     def metrics(request: Request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         key = api.keys.authenticate(token.strip()) if scheme.lower() == "bearer" else None
-        if key is None or "metrics" not in key.scopes:
+        if key is None:
             return PlainTextResponse("a key with the metrics scope is required\n", 401, {"WWW-Authenticate": "Bearer"})
+        if "metrics" not in key.scopes:   # a valid key without the scope: forbidden, as on every /v1 route
+            return PlainTextResponse("this key does not have the metrics scope\n", 403)
         return Response(api.metrics.text(), media_type="text/plain; version=0.0.4; charset=utf-8")
     return app
 

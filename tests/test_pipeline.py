@@ -405,6 +405,38 @@ def test_normal_answer_is_not_asked_again(env):
     assert not any("only citation numbers" in m[-1]["content"] for m in llm.prompts[before:])
 
 
+def test_a_correct_answer_without_a_citation_gets_one(env):
+    llm = env["llm"]
+    llm.answer = "The orders topic keeps messages for seven days."
+    events, result = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+    n = int(re.search(r"\[(\d)\]", result["answer"]).group(1))
+    assert result["answer"] == f"The orders topic keeps messages for seven days [{n}]."
+    assert "kafka" in result["sources"][n - 1]["path"]
+    assert [e for e in events if e["type"] == "revision"]
+    assert result["citations"]["items"][0]["status"] == "verified"
+
+
+def test_no_citation_is_added_for_a_claim_no_source_states(env):
+    llm = env["llm"]
+    llm.answer = "The orders topic keeps messages for 30 days."
+    events, result = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+    assert result["answer"] == "The orders topic keeps messages for 30 days."
+    assert not [e for e in events if e["type"] == "revision"]
+
+
+def test_the_model_saying_not_found_makes_the_answer_not_found(env):
+    llm = env["llm"]
+    for said in ("Could not find it in the indexed files.", "I couldn't find that in the sources.",
+                 "The documents do not mention a retention period for that topic."):
+        llm.answer = said
+        events, result = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+        assert result["abstain"] is True, said
+        assert any(e.get("stage") == "model_not_found" for e in events)
+    llm.answer = "The orders topic keeps messages for seven days [1]; I could not find the backup policy."
+    _, result = run(Pipeline(env["cfg"], llm, env["ix"]), "how long does the orders topic keep messages")
+    assert result["abstain"] is False   # a cited answer that also names a gap is still an answer
+
+
 def test_guardian_backend_through_the_pipeline(env):
     """The pipeline wraps the model client; the guardian call must get through that wrapper."""
     env["cfg"].verify = "guardian"
