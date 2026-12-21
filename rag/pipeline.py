@@ -17,7 +17,7 @@ import re
 import time
 
 from .agent import GRADES, Agent
-from .citations import ground, locate
+from .citations import cite_uncited, ground, locate
 from .loaders import CODE, SEP
 from .verify import Verifier
 from . import websearch
@@ -108,6 +108,16 @@ CITES_ONLY_PROMPT = (
 )
 # An answer made only of citation markers, e.g. "[1]" or "[1][2].": small models sometimes reply this way.
 _CITES_ONLY = re.compile(r"^[\s\[\]\d,.;:]*$")
+_SAID_NOT_FOUND = re.compile(
+    r"\b(?:could\s*n[o']?t|can\s*n?[o']?t|did\s*n[o']?t|was\s+(?:not\s+)?unable\s+to|unable\s+to)\s+find\b"
+    r"|\b(?:is|was)\s+not\s+(?:in|mentioned\s+in|covered\s+(?:by|in))\s+the\s+(?:indexed\s+files|sources|documents)\b"
+    r"|\bthe\s+(?:indexed\s+files|sources|documents)\s+do(?:es)?\s*n[o']?t\s+(?:contain|mention|say)\b", re.I)
+
+
+def said_not_found(answer: str) -> bool:
+    """True when the whole answer is the model saying the sources do not have it (short, no citation)."""
+    text = answer.strip()
+    return 0 < len(text) <= 300 and not re.search(r"\[\d+\]", text) and bool(_SAID_NOT_FOUND.search(text))
 
 REVISE_PROMPT = (
     "Your previous answer contained statements the sources do not support:\n{problems}\n\n"
@@ -486,19 +496,29 @@ class Pipeline:
         yield {"type": "sources", "query": plan["query"], "abstain": grade == "incorrect", "grade": grade,
                "route": plan["route"], "sources": sources}
 
-        verification, revised, citations = None, False, None
+        verification, revised, citations, model_not_found = None, False, None, False
         if grade == "incorrect":
             answer = yield from self._not_found(plan, web_query, filters)
         else:
             answer, verification, revised, hits, sources = yield from self._answer(
                 question, history, hits, llm, plan, grade, filters, web_query, sources)
-            # Exact supporting quote for every [n], located in the source text by code (never by the model).
-            citations = ground(answer, hits, verification)
-            if citations["items"] or citations["uncited"]:
-                yield {"type": "citations", **citations}
+            if said_not_found(answer):
+                # The model read the sources and found nothing: the answer is "not found", whatever the grade.
+                model_not_found = True
+                yield {"type": "step", "stage": "model_not_found"}
+            else:
+                cited, added = cite_uncited(answer, hits)
+                if added:
+                    answer = cited
+                    yield {"type": "step", "stage": "cite_uncited", "added": added}
+                    yield {"type": "revision", "text": answer}
+                # Exact supporting quote for every [n], located in the source text by code (never by the model).
+                citations = ground(answer, hits, verification)
+                if citations["items"] or citations["uncited"]:
+                    yield {"type": "citations", **citations}
 
         yield {"type": "_result", "answer": answer, "sources": sources, "plan": plan, "grade": grade, "best": best,
-               "abstain": grade == "incorrect", "verification": verification, "revised": revised,
+               "abstain": grade == "incorrect" or model_not_found, "verification": verification, "revised": revised,
                "citations": citations, "context": [h.get("text", "") for h in hits],
                "llm_calls": llm.calls, "total_ms": round((time.time() - t0) * 1000),
                "hits": [{k: h.get(k) for k in ("id", "source", "heading", "dense", "bm25", "rrf", "rerank", "query")}

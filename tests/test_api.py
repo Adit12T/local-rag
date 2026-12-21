@@ -596,6 +596,8 @@ def test_health_metrics_usage(solo):
     assert anon.get("/readyz").status_code == 200
     c.post("/v1/query", json={"question": Q})
     assert anon.get("/metrics").status_code == 401
+    search_only = key_client(app, scopes=["search"])   # a valid key without the scope: forbidden, not 401
+    assert search_only.get("/metrics").status_code == 403
     text = c.get("/metrics").text
     assert 'rag_requests_total{method="POST",route="/query",status="200"} 1.0' in text
     assert 'rag_answers_total{outcome="answered"} 1.0' in text and c.kid not in text and "orders" not in text

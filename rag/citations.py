@@ -122,3 +122,38 @@ def ground(answer: str, hits: list[dict], verification: dict | None = None) -> d
         "precision": sum(x["status"] == "verified" for x in valid) / len(items) if items else None,
         "uncited": uncited,
     }
+
+
+_NUM = re.compile(r"\d+(?:[.,:]\d+)*")
+
+
+def cite_uncited(answer: str, hits: list[dict]) -> tuple[str, int]:
+    """Add [n] to sentences that cite nothing, when one source verifiably states them.
+
+    Small models often answer correctly but leave out the marker ("Deploys run on Tuesdays."). A
+    sentence gets a citation only when the best span of one source scores as verified (>= 0.5) and
+    holds every number the sentence states. Returns the answer and how many markers were added.
+    """
+    if not hits or _CITE.search(answer):
+        return answer, 0
+    out, added = [], 0
+    for seg in segments(answer):
+        text = seg["t"]
+        if seg["check"]:
+            claim = text.strip()
+            nums = set(_NUM.findall(claim))
+            best_n, best = 0, 0.0
+            for n, h in enumerate(hits, 1):
+                src = h.get("text", "")
+                if not nums <= set(_NUM.findall(src)):
+                    continue
+                _, score = best_quote(claim, src)
+                if score > best:
+                    best_n, best = n, score
+            if best >= VERIFIED:
+                core = text.rstrip()
+                tail = text[len(core):]
+                text = (f"{core[:-1]} [{best_n}]{core[-1]}" if core[-1:] in ".!?" else f"{core} [{best_n}]") + tail
+                added += 1
+        out.append(text)
+    return "".join(out), added
