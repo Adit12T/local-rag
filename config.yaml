@@ -26,10 +26,10 @@ openai_base_url: https://api.openai.com/v1
 openai_api_key: ""             # better: set OPENAI_API_KEY in the environment
 
 # ---- Vector store ----
-# chroma (default): on disk in data_dir.
+# sqlite (default): one file in data_dir, searched in memory.
 # pgvector: Postgres with pgvector, e.g. a Supabase project (pip install -r requirements-pgvector.txt).
 #           Chunk text and vectors are stored there; Row Level Security keeps them out of the public API.
-vector_store: chroma
+vector_store: sqlite
 pgvector_url: ""               # better: set SUPABASE_DB_URL (Supabase: Connect > Session pooler)
 pgvector_namespace: default    # separate installs sharing one database
 

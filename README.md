@@ -4,7 +4,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Chat with your documents: upload them in the browser, or point the app at folders you choose.
-By default everything runs on your machine (Ollama + Chroma + SQLite), and the index updates itself
+By default everything runs on your machine (Ollama + SQLite), and the index updates itself
 when files change. Set `provider: openai` to use a hosted OpenAI-compatible API instead
 (see [Hosted models](#hosted-models)).
 
@@ -29,7 +29,7 @@ Tables and images (multimodal RAG): tables in CSV, Excel, Word, HTML, Markdown a
 ## Features
 
 **Retrieval quality**
-- **Hybrid search**: BM25 keyword search (SQLite FTS5) and vector search (Chroma), merged with
+- **Hybrid search**: BM25 keyword search (SQLite FTS5) and vector search, merged with
   reciprocal rank fusion. Exact terms such as error codes, class names and IDs are found as
   reliably as paraphrased questions.
 - **Optional cross-encoder reranking** (FlashRank, ONNX, no PyTorch) over the fused candidates.
@@ -165,9 +165,15 @@ RAG_PROVIDER=openai RAG_EMBED_MODEL=text-embedding-3-small RAG_CHAT_MODEL=gpt-5-
 - Structured output uses JSON Schema where the endpoint supports it and falls back to JSON mode otherwise.
   Tool calls are translated to the OpenAI format at the client boundary, so the agent code is unchanged.
 
-## Vector store: Chroma or Postgres (Supabase)
+## Vector store: SQLite or Postgres (Supabase)
 
-The default store is Chroma on disk. `vector_store: pgvector` keeps chunks and vectors in Postgres with
+The default store is one SQLite file, `vectors.sqlite` in `data_dir`, searched exactly with NumPy.
+
+**Upgrading from a version that used Chroma:** nothing to change. `vector_store: chroma` is read as `sqlite`, and
+the index is rebuilt once on the first start (cached embeddings are reused). The old `chroma` folder in `data_dir`
+is not used any more and still holds document text, so delete it.
+
+`vector_store: pgvector` keeps chunks and vectors in Postgres with
 pgvector instead, for example a Supabase project: no vector database on your disk or in the container,
 managed backups, and one database for several installs (`pgvector_namespace` keeps them apart).
 
@@ -242,7 +248,7 @@ Every `config.yaml` setting can be overridden with an environment variable named
 question ──(history?)──> rewrite to standalone query ──> plan (simple / multi-part, sub-queries)
                                                               │
               ┌───────────────────────────────┴───────────────────────────────┐
-        vector search (Chroma)                                 keyword search (FTS5 BM25)
+        vector search (exact cosine)                           keyword search (FTS5 BM25)
               └───────────────────────────────┬───────────────────────────────┘
                               RRF over all queries (top 30 each)
                                               │
@@ -296,7 +302,7 @@ python -m rag users verify-audit                          # checks the audit log
 ```
 
 - Every chunk carries the groups of its file, and the search filters by them **before** ranking, in
-  Chroma, pgvector and the keyword index. A user never gets text, titles, file names, counts or
+  the vector store (SQLite or pgvector) and the keyword index. A user never gets text, titles, file names, counts or
   "closest matches" from a file they may not read, in any tab or agent tool.
 - Each user's uploads are private to them. Saved chats and research jobs belong to their owner.
 - Passwords are hashed with Argon2id. Sessions are server-side (HttpOnly, SameSite=Strict cookie,
@@ -488,10 +494,8 @@ number to set the "not found" threshold below.
 - The `RateLimit` headers and `Idempotency-Key` follow IETF drafts that may still change.
 - Guardrails are pattern- and model-based. They reduce prompt injection and data leaks; they do not
   make them impossible. Keep access control for anything that must stay private.
-- Known upstream issues (no fixed versions yet, December 2026): chromadb CVE-2026-45829/45830/45831/45833
-  affect Chroma's **server** API, which this app does not run (it uses Chroma embedded, with no port);
-  orjson CVE-2026-111182/111186/111189/120506 affect orjson, which only chromadb uses. For a shared,
-  multi-user install, `vector_store: pgvector` avoids loading both.
+- The default vector store compares a question with every chunk, in memory (about 300 MB for 100,000 chunks of
+  768 dimensions). Use `vector_store: pgvector` for much larger or shared installs.
 
 ## Test
 
@@ -539,7 +543,8 @@ rag/                     the application
                 verify.py         sentence-level answer verification and citation checks
                 agent.py          agentic retrieval: read-only, path- and filter-bounded tools
                 websearch.py      opt-in SearXNG client
-                pgvector_store.py optional Postgres + pgvector store (e.g. Supabase), same calls as Chroma
+                sqlite_vectors.py default vector store: one SQLite file, exact search with NumPy
+                pgvector_store.py optional Postgres + pgvector store (e.g. Supabase), same calls
   Models        ollama_client.py  local Ollama: embeddings (with task prefixes), streaming chat, structured output
                 openai_client.py  hosted OpenAI-compatible APIs, same interface
   App           server.py         FastAPI app: chat, query rewriting, security, query log
