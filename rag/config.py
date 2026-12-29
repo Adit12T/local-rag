@@ -18,8 +18,8 @@ class Config:
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""                # or the OPENAI_API_KEY environment variable
 
-    # Vector store: chroma (on disk, default) | pgvector (Postgres, e.g. Supabase)
-    vector_store: str = "chroma"
+    # Vector store: sqlite (one file on disk, default) | pgvector (Postgres, e.g. Supabase)
+    vector_store: str = "sqlite"
     pgvector_url: str = ""                  # or the SUPABASE_DB_URL environment variable
     pgvector_namespace: str = "default"     # lets several installs share one database
 
@@ -250,8 +250,10 @@ def load_config(path: str = "config.yaml") -> Config:
     cfg.mmr_lambda = max(0.0, min(cfg.mmr_lambda, 1.0))
     if cfg.router not in ("auto", "llm", "heuristic", "off"):
         raise SystemExit("router must be auto, llm, heuristic or off")
-    if cfg.vector_store not in ("chroma", "pgvector"):
-        raise SystemExit(f"vector_store must be chroma or pgvector, not {cfg.vector_store!r}")
+    if cfg.vector_store == "chroma":  # the default until December 2026; the index is rebuilt once
+        cfg.vector_store = "sqlite"
+    if cfg.vector_store not in ("sqlite", "pgvector"):
+        raise SystemExit(f"vector_store must be sqlite or pgvector, not {cfg.vector_store!r}")
     if cfg.vector_store == "pgvector" and not (cfg.pgvector_url or os.environ.get("SUPABASE_DB_URL")):
         raise SystemExit("vector_store: pgvector needs pgvector_url or the SUPABASE_DB_URL environment variable")
     if cfg.provider not in ("ollama", "openai"):

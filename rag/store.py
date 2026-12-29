@@ -2,7 +2,7 @@
 
 A file's manifest row and its keyword rows change in one transaction, so the
 keyword index can never disagree with the manifest. The `pending` flag covers
-the vector store, which is a separate system: it is set before Chroma is
+the vector store, which is a separate system: it is set before that is
 updated and cleared after, so a crash in between is repaired on the next sync.
 """
 import hashlib

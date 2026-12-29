@@ -3,7 +3,7 @@
 Indexing: only files that are new or whose content changed are re-chunked and
 re-embedded; files that disappear are removed.
 
-Retrieval: dense vectors (Chroma) + BM25 keywords (SQLite FTS5), merged with
+Retrieval: dense vectors + BM25 keywords (SQLite FTS5), merged with
 reciprocal rank fusion, optionally reranked by a cross-encoder, then capped
 per file. `abstain` is set when nothing retrieved looks relevant.
 """
@@ -25,7 +25,6 @@ from .store import Store
 log = logging.getLogger("rag.index")
 
 INDEX_VERSION = "4"  # bump when chunking or stored fields change, to force a rebuild
-COLLECTION = "documents_v2"
 
 
 _CODEY = re.compile(r"[A-Za-z]+[A-Z_][A-Za-z0-9_]*|\w+\.\w+|\w*\d\w*|[A-Z]{2,}")
@@ -136,6 +135,8 @@ class Indexer:
         signature = "|".join([INDEX_VERSION, embedder.signature, str(cfg.chunk_chars), str(cfg.chunk_overlap),
                               str(cfg.code_chunk_chars), f"ocr={bool(ocr and ocr.enabled)}",
                               media.signature() if media is not None else "media=0"])
+        if cfg.vector_store == "sqlite":  # separate from pgvector (and older Chroma) indexes: switching rebuilds
+            signature += "|vectors=sqlite"
         previous = self.store.meta("signature")
         self.col = self._open_vectors(cfg, rebuild=previous != signature)
         if previous != signature:
@@ -146,22 +147,19 @@ class Indexer:
 
     @staticmethod
     def _open_vectors(cfg: Config, rebuild: bool):
-        """Chroma on disk (default) or Postgres + pgvector (e.g. Supabase); both expose the same calls."""
+        """One SQLite file (default) or Postgres + pgvector (e.g. Supabase); both expose the same calls."""
         if cfg.vector_store == "pgvector":
             from .pgvector_store import PgVectorCollection
             col = PgVectorCollection(cfg.pgvector_url or os.environ.get("SUPABASE_DB_URL", ""), cfg.pgvector_namespace)
-            if rebuild:
-                col.reset()
-            return col
-        import chromadb  # only when used: pgvector setups never load it (or its orjson dependency)
-        client = chromadb.PersistentClient(path=str(cfg.data_dir / "chroma"))
+        else:
+            from .sqlite_vectors import SqliteVectors
+            col = SqliteVectors(cfg.data_dir / "vectors.sqlite")
         if rebuild:
-            for name in (COLLECTION, "documents"):  # "documents" = pre-v2 collection
-                try:
-                    client.delete_collection(name)
-                except Exception:
-                    pass
-        return client.get_or_create_collection(COLLECTION, metadata={"hnsw:space": "cosine"})
+            col.reset()
+        if (cfg.data_dir / "chroma").is_dir():
+            log.warning("%s is the index of an older version. It is no longer used and still holds document text: "
+                        "you can delete it", cfg.data_dir / "chroma")
+        return col
 
     # ---------- what are we allowed to read? ----------
 

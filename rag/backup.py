@@ -15,12 +15,12 @@ from pathlib import Path
 
 from .config import load_config
 
-REBUILT = {"index.sqlite", "media.sqlite"}
+REBUILT = {"index.sqlite", "vectors.sqlite", "media.sqlite"}
 FOLDERS = ("uploads", "collections", "api_staging")
 
 
 def lock_data_dir(data_dir: Path):
-    """The embedded vector store breaks when two processes use one folder, so refuse to start a second one."""
+    """Two servers on one folder would index the same files twice, so refuse to start a second one."""
     data_dir.mkdir(parents=True, exist_ok=True)
     f = (data_dir / "server.lock").open("a+")
     try:

@@ -1,4 +1,4 @@
-"""Postgres + pgvector vector store (for example Supabase), as a drop-in for the Chroma collection.
+"""Postgres + pgvector vector store (for example Supabase), in place of the default SQLite one.
 
 Implements only what `Indexer` uses: add, delete(where source), count, query and get, plus reset.
 Chunk tables are created on first use and sized to the embedding model (`rag_chunks_d768`,
@@ -70,7 +70,7 @@ class PgVectorCollection:
             self.dim = dim
         return table
 
-    # --- the Chroma-shaped API used by Indexer ---------------------------------------------------
+    # --- the calls used by Indexer ---------------------------------------------------
     def count(self) -> int:
         if self.dim is None:
             return 0
@@ -141,7 +141,7 @@ def _vector(values) -> str:
 
 
 def _where(where: dict | None) -> tuple[str, list]:
-    """Chroma filters as used by Indexer ({"root"|"ext"|"source": {"$in": [...]}} and $and of those) -> SQL."""
+    """The indexer's filters ({"root"|"ext"|"source": {"$in": [...]}} and $and of those) -> SQL."""
     if not where:
         return "", []
     conds = where.get("$and", [where])
